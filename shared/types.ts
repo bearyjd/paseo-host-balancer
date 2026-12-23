@@ -231,7 +231,9 @@ export type GitProblemCode =
   | "untracked"
   | "no-upstream"
   | "not-pushed"
-  | "remote-unreachable";
+  | "remote-unreachable"
+  /** The upstream remote URL has no repo key, such as a local path. */
+  | "unsupported-remote";
 
 export interface GitProblem {
   code: GitProblemCode;

@@ -11,6 +11,11 @@ import type { Deps, GitSafety } from "../shared/types.ts";
  * a problem, not a pass. Remote URLs may carry credentials: they are never logged or returned,
  * including inside git's error text; only the repoKey leaves this function. Rejects only on
  * cancel.
+ *
+ * repoKey comes from the URL as configured (`git config --get remote.<name>.url`), not from
+ * `git remote get-url`, which applies insteadOf rewrites. A URL with no key is
+ * "unsupported-remote". A test can therefore configure https://example.com/owner/repo.git and
+ * add a repo-local url.<bare path>.insteadOf: a real ls-remote and a valid key, with no network.
  */
 export async function checkGitSafety(
   deps: Pick<Deps, "run">,

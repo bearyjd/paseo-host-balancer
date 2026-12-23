@@ -6,6 +6,10 @@
 //   created with its workspace). Something whose creation resolves after a cancel is archived.
 // - A remote client comes from deps.paseo.hosts.client(serverId) and is disposed in finally.
 //   deps.paseo itself is never disposed.
+// - A create that rejects may still have created something (seen on 0.22.1, see
+//   prototype/RESULTS.md). Choose workspaceId and agentId before creating (both create calls
+//   accept them), so that cleanup can look for that id and archive it. Not yet verified that a
+//   host honours a supplied id; the live stage has to confirm it.
 // - On any failure, archive only what this call created, and report what could not be archived.
 //   Never the existing checkout, never the probe workspace.
 // - Failures and cancellation are returned as PlacementFailure with the per-step report, not

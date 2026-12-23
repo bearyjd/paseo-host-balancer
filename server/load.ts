@@ -34,7 +34,9 @@ export const runRemoteCommand: RemoteCommandRunner = async (api, workspaceId, co
 
 /**
  * See ProbeWorkspaceProvider. Looks for a workspace titled PROBE_WORKSPACE_TITLE, whatever its
- * directory, reading every page of the list; otherwise creates a background "directory"
+ * directory, reading every page of the list with includeBackground set (the 0.22.1 types have it
+ * both at the top level and in filter; which one a host honours is not verified, and without it
+ * every call may create another workspace); otherwise creates a background "directory"
  * workspace at path (never "managed_directory"). Concurrent calls for one serverId must not
  * create two. Check the signal right before creating. This workspace is never archived by a call.
  */
