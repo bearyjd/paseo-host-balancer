@@ -1,24 +1,152 @@
 // Load probing. Owned by builder "choose". Tests: tests/load.test.ts
 // prototype/server/load.ts is the working starting point; its known defects are listed in
 // prototype/RESULTS.md and must not be carried over.
+import { randomUUID } from "node:crypto";
 import type {
+  Clock,
   Deps,
   HostLoad,
   LoadReading,
   MappedPath,
+  PaseoApi,
   ProbeWorkspaceProvider,
+  RemoteCommandResult,
   RemoteCommandRunner,
 } from "../shared/types.ts";
 
 /** Title that marks the one reused background workspace on each remote host. */
 export const PROBE_WORKSPACE_TITLE = "host-balancer probe";
+/** Also marks the probe workspace, so that it is still found after a rename. */
+export const PROBE_METADATA_KEY = "host-balancer.probe";
+
+/** Wait between two terminal captures. */
+const POLL_MS = 50;
+/** Time kept free before a command's deadline for killing its terminal. */
+const KILL_RESERVE_MS = 500;
+/** How long a client stays open, in the background, for a creation or kill still in flight. */
+const LATE_CLEANUP_MS = 5000;
+/** A finished terminal may not be capturable, so it sleeps this long past the deadline. */
+const LINGER_S = 5;
+const LIST_PAGE_SIZE = 200;
+const MAX_LIST_PAGES = 100;
+
+// Fixed text: nothing from a caller is ever interpolated. The online CPU count is used, not nproc,
+// because load1 covers the whole host. CPU pressure is optional, and reading it may fail.
+const LOAD_SCRIPT = [
+  'echo "HB1 cpus $(getconf _NPROCESSORS_ONLN)"',
+  'echo "HB1 load1 $(cut -d" " -f1 /proc/loadavg)"',
+  `awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ { sub(":", "", $1); print "HB1", $1, $2 }' /proc/meminfo`,
+  "if [ -r /proc/pressure/cpu ]; then",
+  `  awk '$1 == "some" { sub("avg10=", "", $2); print "HB1 cpuPressure", $2 }' /proc/pressure/cpu 2>/dev/null`,
+  "fi",
+  "true",
+].join("\n");
+
+class DeadlineError extends Error {
+  constructor() {
+    super("the deadline passed");
+    this.name = "DeadlineError";
+  }
+}
+
+const ignore = () => {};
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Settles with `work`, or rejects with the signal's reason as soon as the signal aborts. */
+function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", abort);
+        if (signal.aborted) abort();
+        else resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", abort);
+        reject(error);
+      },
+    );
+  });
+}
+
+/** Waits for `work` to settle, but no longer than ms. Never rejects. */
+async function within(work: Promise<unknown>, ms: number, clock: Clock): Promise<void> {
+  const quiet = work.then(ignore, ignore);
+  if (ms <= 0) return;
+  const done = new AbortController();
+  await Promise.race([quiet, clock.sleep(ms, done.signal).catch(ignore)]);
+  done.abort();
+}
+
+/** A signal that aborts when `outer` does, or after ms with a DeadlineError. */
+function startDeadline(clock: Clock, outer: AbortSignal, ms: number) {
+  const controller = new AbortController();
+  const done = new AbortController();
+  const cancel = () => controller.abort(outer.reason);
+  if (outer.aborted) cancel();
+  else outer.addEventListener("abort", cancel, { once: true });
+  const at = clock.now() + ms;
+  clock.sleep(ms, done.signal).then(() => controller.abort(new DeadlineError()), ignore);
+  return {
+    at,
+    signal: controller.signal,
+    stop() {
+      done.abort();
+      outer.removeEventListener("abort", cancel);
+    },
+  };
+}
+
+/** Work a caller stopped waiting for that still needs its client, such as a late terminal. */
+const lateWork = new WeakMap<PaseoApi, Promise<unknown>[]>();
+
+function keepFor(api: PaseoApi, work: Promise<unknown>): void {
+  const list = lateWork.get(api) ?? [];
+  list.push(work.then(ignore, ignore));
+  lateWork.set(api, list);
+}
+
+/** Disposes a client by the deadline, or in the background after its late work. */
+async function release(api: PaseoApi, clock: Clock, deadlineAt: number): Promise<void> {
+  const dispose = () => api.dispose().catch(ignore);
+  const late = lateWork.get(api);
+  if (late) void within(Promise.all(late), LATE_CLEANUP_MS, clock).then(dispose);
+  else await within(dispose(), deadlineAt - clock.now(), clock);
+}
 
 /**
  * Reads the fixed load script's output, taken from /proc. Returns megabytes, not kilobytes.
  * Throws when a required value is missing or is not a number. cpuPressure is optional.
  */
 export function parseLoad(lines: readonly string[]): HostLoad {
-  throw new Error("not implemented");
+  const seen = new Map<string, number>();
+  for (const line of lines) {
+    const match = /^HB1 (\w+) (\d+(?:\.\d+)?)\s*$/.exec(line);
+    if (match) seen.set(match[1]!, Number(match[2]));
+  }
+  const need = (key: string): number => {
+    const value = seen.get(key);
+    if (value === undefined) throw new Error(`load output is missing ${key}, or it is not a number`);
+    return value;
+  };
+  const mb = (key: string): number => Math.round(need(key) / 1024);
+  const load: HostLoad = {
+    cpus: need("cpus"),
+    load1: need("load1"),
+    memTotalMb: mb("MemTotal"),
+    memAvailableMb: mb("MemAvailable"),
+    swapTotalMb: mb("SwapTotal"),
+    swapFreeMb: mb("SwapFree"),
+  };
+  // Either would turn the cost into Infinity or NaN.
+  if (load.cpus < 1) throw new Error("load output has no CPUs");
+  if (load.memTotalMb <= 0) throw new Error("load output has no memory");
+  const pressure = seen.get("cpuPressure");
+  if (pressure !== undefined) load.cpuPressure = pressure;
+  return load;
 }
 
 /**
@@ -29,8 +157,104 @@ export function parseLoad(lines: readonly string[]): HostLoad {
  * the deadline or a cancel is still killed.
  */
 export const runRemoteCommand: RemoteCommandRunner = async (api, workspaceId, command, options) => {
-  throw new Error("not implemented");
+  const { clock, signal, deadlineAt } = options;
+  const remaining = deadlineAt - clock.now();
+  if (remaining <= 0) throw new DeadlineError();
+  // Polling stops early enough to kill the terminal inside the same deadline.
+  const polling = startDeadline(clock, signal, remaining - Math.min(KILL_RESERVE_MS, remaining / 4));
+  const marker = `HB-END-${randomUUID().slice(0, 8)}`;
+  // A subshell, so that an exit in the script still reaches the marker.
+  const script = [
+    "(",
+    command.script,
+    ")",
+    `printf '\\n%s %s .\\n' ${marker} "$?"`,
+    `exec sleep ${Math.ceil(remaining / 1000) + LINGER_S}`,
+  ].join("\n");
+  const end = new RegExp(`^${marker} (\\d+) \\.$`);
+
+  let creating: ReturnType<PaseoApi["terminals"]["create"]> | undefined;
+  let terminal: Awaited<NonNullable<typeof creating>> | undefined;
+  let result: RemoteCommandResult | undefined;
+  try {
+    // Right before the terminal: a cancel or a passed deadline creates nothing.
+    polling.signal.throwIfAborted();
+    creating = api.terminals.create({
+      workspaceId,
+      ...(command.cwd !== undefined ? { cwd: command.cwd } : {}),
+      name: command.name,
+      command: "/bin/sh",
+      args: ["-c", script],
+      size: { rows: 24, cols: 200 },
+    });
+    terminal = await unlessAborted(creating, polling.signal);
+    while (!result) {
+      polling.signal.throwIfAborted();
+      const { lines } = await unlessAborted(terminal.capture({ stripAnsi: true }), polling.signal);
+      const at = lines.findIndex((line) => end.test(line));
+      if (at < 0) {
+        await clock.sleep(POLL_MS, polling.signal);
+        continue;
+      }
+      const output = lines.slice(0, at);
+      // The newline printed before the marker leaves a blank line after complete output.
+      if (output.at(-1) === "") output.pop();
+      result = { exitCode: Number(end.exec(lines[at]!)![1]), lines: output };
+    }
+  } finally {
+    polling.stop();
+    if (terminal) {
+      const killing = terminal.kill();
+      let killed = false;
+      const settled = () => void (killed = true);
+      killing.then(settled, settled);
+      await within(killing, deadlineAt - clock.now(), clock);
+      if (!killed) keepFor(api, killing);
+    } else if (creating && polling.signal.aborted) {
+      // Given up on while being created: kill it when it arrives.
+      keepFor(api, creating.then((late) => late.kill()));
+    }
+  }
+  // A result in hand is kept when only the deadline passed during the kill; a cancel is not.
+  if (!(signal.reason instanceof DeadlineError)) signal.throwIfAborted();
+  return result;
 };
+
+const probeLocks = new Map<string, Promise<void>>();
+
+async function findOrCreateProbe(api: PaseoApi, path: MappedPath, signal: AbortSignal): Promise<string> {
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+    signal.throwIfAborted();
+    const listing = api.workspaces.list({
+      includeBackground: true,
+      filter: { includeBackground: true },
+      page: { limit: LIST_PAGE_SIZE, ...(cursor ? { cursor } : {}) },
+    });
+    // A list is not waited for after a cancel; a creation is, to keep the lock until it lands.
+    const { entries, pageInfo } = await unlessAborted(listing, signal);
+    const probe = entries.find(
+      (entry) =>
+        !entry.archivingAt &&
+        (entry.title === PROBE_WORKSPACE_TITLE ||
+          entry.name === PROBE_WORKSPACE_TITLE ||
+          entry.metadata?.[PROBE_METADATA_KEY] !== undefined),
+    );
+    if (probe) return probe.id;
+    cursor = pageInfo.hasMore ? (pageInfo.nextCursor ?? undefined) : undefined;
+    if (!cursor) break;
+  }
+  // An unfinished search must not end in a second probe workspace.
+  if (cursor) throw new Error("too many workspaces to search for the probe workspace");
+  signal.throwIfAborted();
+  const created = await api.workspaces.create({
+    source: { kind: "directory", path },
+    title: PROBE_WORKSPACE_TITLE,
+    background: true,
+    metadata: { [PROBE_METADATA_KEY]: 1 },
+  });
+  return created.id;
+}
 
 /**
  * See ProbeWorkspaceProvider. Looks for a workspace titled PROBE_WORKSPACE_TITLE, whatever its
@@ -41,7 +265,18 @@ export const runRemoteCommand: RemoteCommandRunner = async (api, workspaceId, co
  * create two. Check the signal right before creating. This workspace is never archived by a call.
  */
 export const ensureProbeWorkspace: ProbeWorkspaceProvider = async (api, serverId, path, signal) => {
-  throw new Error("not implemented");
+  signal.throwIfAborted();
+  // One at a time for each host. Each caller uses its own client and signal.
+  const previous = probeLocks.get(serverId) ?? Promise.resolve();
+  const work = previous.then(() => findOrCreateProbe(api, path, signal));
+  const settled = work.then(ignore, ignore);
+  probeLocks.set(serverId, settled);
+  try {
+    return await unlessAborted(work, signal);
+  } catch (error) {
+    if (signal.aborted) keepFor(api, settled);
+    throw error;
+  }
 };
 
 /**
@@ -52,7 +287,30 @@ export async function readLocalLoad(
   deps: Deps,
   options: { signal: AbortSignal; deadlineMs: number },
 ): Promise<LoadReading> {
-  throw new Error("not implemented");
+  const { clock, run } = deps;
+  const { signal, deadlineMs } = options;
+  signal.throwIfAborted();
+  const start = clock.now();
+  const deadline = startDeadline(clock, signal, deadlineMs);
+  try {
+    const running = run("/bin/sh", ["-c", LOAD_SCRIPT], {
+      signal: deadline.signal,
+      timeoutMs: Math.ceil(deadlineMs),
+    });
+    const { exitCode, stdout } = await unlessAborted(running, deadline.signal);
+    if (exitCode !== 0) throw new Error(`the load script exited with ${exitCode}`);
+    const load = parseLoad(stdout.split("\n"));
+    signal.throwIfAborted();
+    return { ok: true, load, ms: clock.now() - start };
+  } catch (error) {
+    signal.throwIfAborted();
+    const reason = deadline.signal.aborted
+      ? `no reading within ${deadlineMs / 1000} s`
+      : errorText(error);
+    return { ok: false, reason, ms: clock.now() - start };
+  } finally {
+    deadline.stop();
+  }
 }
 
 /**
@@ -67,5 +325,43 @@ export async function readRemoteLoad(
   target: { serverId: string; path: MappedPath },
   options: { signal: AbortSignal; deadlineMs: number },
 ): Promise<LoadReading> {
-  throw new Error("not implemented");
+  const { clock, paseo } = deps;
+  const { signal, deadlineMs } = options;
+  const { serverId, path } = target;
+  signal.throwIfAborted();
+  const start = clock.now();
+  const deadline = startDeadline(clock, signal, deadlineMs);
+  let opening: Promise<PaseoApi> | undefined;
+  let api: PaseoApi | undefined;
+  let stage = "connecting";
+  try {
+    opening = paseo.hosts.client(serverId);
+    api = await unlessAborted(opening, deadline.signal);
+    stage = "finding the probe workspace";
+    const workspaceId = await ensureProbeWorkspace(api, serverId, path, deadline.signal);
+    stage = "reading the load";
+    // cwd spares the SDK a workspace lookup between the cancel check and the terminal.
+    const { exitCode, lines } = await runRemoteCommand(
+      api,
+      workspaceId,
+      { name: "host-balancer load probe", script: LOAD_SCRIPT, cwd: path },
+      { clock, signal: deadline.signal, deadlineAt: deadline.at },
+    );
+    if (exitCode !== 0) throw new Error(`the load script exited with ${exitCode}`);
+    const load = parseLoad(lines);
+    signal.throwIfAborted();
+    return { ok: true, load, ms: clock.now() - start };
+  } catch (error) {
+    signal.throwIfAborted();
+    const late = error instanceof DeadlineError || deadline.signal.aborted;
+    const reason = late
+      ? `no reading within ${deadlineMs / 1000} s (timed out while ${stage})`
+      : `${errorText(error)} (while ${stage})`;
+    return { ok: false, reason, ms: clock.now() - start };
+  } finally {
+    deadline.stop();
+    if (api) await release(api, clock, deadline.at);
+    // A client that arrives after the deadline or a cancel is disposed when it does.
+    else opening?.then((client) => client.dispose()).catch(ignore);
+  }
 }

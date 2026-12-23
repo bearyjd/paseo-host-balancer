@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { chooseHost, costOf } from "../server/score.ts";
+import { DEFAULT_TUNING, type Exclusion, type HostLoad, type HostReading } from "../shared/types.ts";
+
+const GB = 1024;
+const load = (over: Partial<HostLoad> = {}): HostLoad => ({
+  cpus: 8,
+  load1: 0,
+  memTotalMb: 16 * GB,
+  memAvailableMb: 16 * GB,
+  swapTotalMb: 8 * GB,
+  swapFreeMb: 8 * GB,
+  ...over,
+});
+const reading = (name: string, over: Partial<HostLoad> = {}, isLocal = false): HostReading => ({
+  host: { serverId: `id-${name}`, label: name, isLocal },
+  reading: { ok: true, load: load(over), ms: 1 },
+});
+const local = (over: Partial<HostLoad> = {}) => reading("here", over, true);
+const none = () => 0;
+const choose = (readings: HostReading[], excluded: Exclusion[] = [], recent = none) =>
+  chooseHost(readings, recent, DEFAULT_TUNING, excluded);
+
+test("the cost adds load per CPU, used memory and used swap", () => {
+  const busy = load({ load1: 4, memAvailableMb: 4 * GB, swapFreeMb: 2 * GB });
+  assert.equal(costOf(busy, 0, DEFAULT_TUNING), 4 / 8 + 0.5 * 0.75 + 0.25 * 0.75);
+});
+
+test("each recent placement adds 2 to the load", () => {
+  assert.equal(costOf(load({ load1: 2 }), 3, DEFAULT_TUNING), (2 + 3 * 2) / 8);
+});
+
+test("tuning changes the cost", () => {
+  const tuning = { ...DEFAULT_TUNING, memoryWeight: 1, swapWeight: 2, recentPlacementLoad: 4 };
+  const busy = load({ load1: 4, memAvailableMb: 4 * GB, swapFreeMb: 2 * GB });
+  assert.equal(costOf(busy, 1, tuning), 1 + 0.75 + 1.5);
+});
+
+test("a host without swap has no swap cost", () => {
+  assert.equal(costOf(load({ swapTotalMb: 0, swapFreeMb: 0 }), 0, DEFAULT_TUNING), 0);
+});
+
+test("local wins unless a remote host is cheaper by more than 0.25", () => {
+  const atLimit = choose([local({ load1: 2 }), reading("a")]);
+  assert.equal(atLimit.chosen!.host.isLocal, true);
+  assert.deepEqual(atLimit.ranked.map((s) => s.host.label), ["a", "here"]);
+  assert.match(atLimit.reason, /not cheaper by more than 0\.25/);
+
+  const beyond = choose([local({ load1: 2.5 }), reading("a")]);
+  assert.equal(beyond.chosen!.host.label, "a");
+  assert.match(beyond.reason, /by more than 0\.25/);
+});
+
+test("rounding error does not break a difference of exactly 0.25", () => {
+  const choice = choose([local({ cpus: 10, load1: 5.5 }), reading("a", { cpus: 10, load1: 3 })]);
+  assert.equal(choice.chosen!.host.isLocal, true);
+});
+
+test("recent placements move the next choice", () => {
+  const readings = [local({ load1: 3 }), reading("a")];
+  assert.equal(choose(readings).chosen!.host.label, "a");
+  const after = choose(readings, [], ((id: string) => (id === "id-a" ? 2 : 0)) as () => number);
+  assert.equal(after.chosen!.host.isLocal, true);
+  assert.equal(after.ranked.find((s) => s.host.label === "a")!.recent, 2);
+});
+
+test("a host under 2 GB available is skipped and named", () => {
+  const choice = choose([local({ load1: 4 }), reading("small", { memAvailableMb: 2047 })]);
+  assert.equal(choice.chosen!.host.isLocal, true);
+  assert.equal(choice.excluded[0]!.code, "low-memory");
+  assert.equal(choice.excluded[0]!.serverId, "id-small");
+  assert.match(choice.reason, /small .*2047 MB available/);
+
+  const enough = choose([local({ load1: 8 }), reading("small", { memAvailableMb: 2048 })]);
+  assert.equal(enough.excluded.length, 0);
+  assert.equal(enough.chosen!.host.label, "small");
+});
+
+test("a host with no reading is skipped and named", () => {
+  const silent: HostReading = {
+    host: { serverId: "id-silent", label: "", isLocal: false },
+    reading: { ok: false, reason: "no reading within 5 s", ms: 5000 },
+  };
+  const choice = choose([local(), silent]);
+  assert.equal(choice.excluded[0]!.code, "no-reading");
+  assert.equal(choice.excluded[0]!.host, "id-silent");
+  assert.match(choice.reason, /id-silent \(no load reading: no reading within 5 s\)/);
+});
+
+test("when local does not qualify the cheapest remote host wins", () => {
+  const choice = choose([local({ memAvailableMb: 100 }), reading("b", { load1: 8 }), reading("a", { load1: 16 })]);
+  assert.equal(choice.chosen!.host.label, "b");
+});
+
+test("equal remote costs are settled by label, whatever the order", () => {
+  // The serverIds run against the labels, so that only the label can give this order.
+  const first = { ...reading("a"), host: { serverId: "id-z", label: "a", isLocal: false } };
+  for (const readings of [[reading("b"), first], [first, reading("b")]]) {
+    assert.equal(choose(readings).chosen!.host.label, "a");
+  }
+});
+
+test("equal remote costs with one label are settled by serverId", () => {
+  const twin = (serverId: string): HostReading => ({ ...reading("a"), host: { serverId, label: "a", isLocal: false } });
+  assert.equal(choose([twin("id-2"), twin("id-1")]).chosen!.host.serverId, "id-1");
+});
+
+test("no qualifying host means nothing is chosen, with every reason", () => {
+  const unmapped: Exclusion = { host: "far", serverId: "id-far", code: "not-mapped", message: "not in the project map." };
+  const choice = choose([local({ memAvailableMb: 100 })], [unmapped]);
+  assert.equal(choice.chosen, null);
+  assert.deepEqual(choice.ranked, []);
+  assert.deepEqual(choice.excluded.map((e) => e.code), ["not-mapped", "low-memory"]);
+  assert.match(choice.reason, /Nothing was started/);
+  assert.match(choice.reason, /far \(not in the project map\)/);
+  assert.match(choice.reason, /here \(100 MB available/);
+});
+
+test("an earlier exclusion is named even when a host is chosen", () => {
+  const off: Exclusion = { host: "far", serverId: null, code: "offline", message: "offline" };
+  assert.match(choose([local()], [off]).reason, /Skipped far \(offline\)\./);
+});

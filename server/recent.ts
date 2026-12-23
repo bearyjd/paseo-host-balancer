@@ -1,4 +1,5 @@
 // Recent placements, in memory. Owned by builder "choose". Tests: tests/recent.test.ts
+import { MAX_RECENT_WINDOW_MS } from "../shared/settings.ts";
 import type { Clock, RecentPlacements } from "../shared/types.ts";
 
 /**
@@ -7,5 +8,26 @@ import type { Clock, RecentPlacements } from "../shared/types.ts";
  * call the returned release function when nothing was started. A dry run records nothing.
  */
 export function createRecentPlacements(clock: Clock): RecentPlacements {
-  throw new Error("not implemented");
+  const placements = new Set<{ serverId: string; at: number }>();
+  return {
+    // Counting removes nothing: a later call may ask with a longer window.
+    count(serverId, windowMs) {
+      const now = clock.now();
+      let found = 0;
+      for (const placement of placements) {
+        if (placement.serverId === serverId && now - placement.at < windowMs) found += 1;
+      }
+      return found;
+    },
+    record(serverId) {
+      const now = clock.now();
+      for (const placement of placements) {
+        if (now - placement.at >= MAX_RECENT_WINDOW_MS) placements.delete(placement);
+      }
+      const placement = { serverId, at: now };
+      placements.add(placement);
+      // Deleting this one object makes a second call do nothing.
+      return () => void placements.delete(placement);
+    },
+  };
 }
