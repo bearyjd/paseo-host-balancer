@@ -12,7 +12,7 @@ Run on 2026-12-23 with Paseo 0.22.1 on both hosts. The plugin ran in a throwaway
 
 - **No plugin RPC from a plugin.** `PaseoApi` has no public call for plugin RPCs, local or remote. `invokePluginRpc` exists only on the internal daemon client. Load is read by running a fixed command in a remote terminal.
 - **A probe needs a workspace on the remote host.** Terminals belong to a workspace. This prototype opens a new background workspace per call and leaves it, so version 1 must reuse one or archive it.
-- **No managed directories.** Creating a `managed_directory` workspace fails with "Projectless workspaces require a newer client", because the client a plugin gets does not advertise that capability. Version 1 must open a real path, which the project map provides.
+- **No managed directories.** Creating a `managed_directory` workspace fails with "Projectless workspaces require a newer client", because the client a plugin gets does not advertise that capability. The error is misleading: the remote host still created the workspace, and it had to be found and archived by hand. Version 1 must open a real path, which the project map provides.
 - **Opening a new path registers a project** on the remote host.
 - **Codex asks for approval.** In its default mode, Codex stopped for permission before the tool ran.
 - **Codex may not notice the tool.** With a prompt that forbade looking for it, Codex answered that it had no such tool. With a prompt that allowed tool discovery, it called it. One run each.
