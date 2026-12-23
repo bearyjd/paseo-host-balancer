@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -343,4 +344,48 @@ test("cancel rejects with the signal's reason", async () => {
     return runCommand(command, args, options);
   };
   await assert.rejects(checkGitSafety({ run }, work, controller.signal), /stop/);
+});
+
+test("a planted bare repository is not taken for one, and nothing in its config runs", async () => {
+  const { work, root } = fixture();
+  const marker = join(root, "ran");
+  const hook = join(root, "hook.sh");
+  writeFileSync(hook, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, { mode: 0o755 });
+  const made = join(root, "made.git");
+  git(root, "init", "-q", "--bare", "-b", "main", made);
+
+  // Somewhere that is no repository, and inside one. Only files are written there.
+  for (const planted of [tempDir(), join(work, "sub")]) {
+    mkdirSync(planted, { recursive: true });
+    for (const name of ["HEAD", "config", "objects", "refs"]) {
+      cpSync(join(made, name), join(planted, name), { recursive: true });
+    }
+    writeFileSync(join(planted, "refs", "heads", "main"), `${git(work, "rev-parse", "HEAD")}\n`);
+    mkdirSync(join(planted, "objects"), { recursive: true });
+    writeFileSync(join(planted, "objects", "info", "alternates"), `${join(work, ".git", "objects")}\n`);
+    const config = join(planted, "config");
+    for (const [key, value] of [
+      ["core.bare", "false"],
+      ["core.worktree", planted],
+      ["core.sshCommand", hook],
+      ["remote.origin.url", "ssh://git@example.com/owner/repo"],
+      ["branch.main.remote", "origin"],
+      ["branch.main.merge", "refs/heads/main"],
+    ] as const) {
+      git(root, "config", "-f", config, key, value);
+    }
+    assert.deepEqual(codes(await check(planted)), ["not-a-repository"], planted);
+    assert.equal(existsSync(marker), false, planted);
+  }
+});
+
+test("when branch.<name>.remote is set twice, the last value is the upstream, as for git", async () => {
+  const { work, bare, root, head } = fixture();
+  const second = join(root, "second.git");
+  git(root, "clone", "-q", "--bare", bare, second);
+  git(work, "remote", "add", "second", "https://example.com/owner/other.git");
+  git(work, "config", `url.${second}.insteadOf`, "https://example.com/owner/other.git");
+  git(work, "config", "--add", "branch.main.remote", "second");
+  const safety = await check(work);
+  assert.deepEqual(safety, { ok: true, repo: { repoKey: "example.com/owner/other", branch: "main", head } });
 });

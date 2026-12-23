@@ -28,7 +28,7 @@ const loadLines = ({ load1 = 0, availableMb = 8000 }: Load) => [
 ];
 
 interface Options {
-  remotes?: { serverId: string | null; label: string | null; status?: string }[];
+  remotes?: { serverId: string | null; label: string | null; status?: string; version?: string | undefined }[];
   local?: Load;
   remote?: Load;
   tuning?: object;
@@ -37,6 +37,10 @@ interface Options {
   status?: string;
   detached?: boolean;
   unpushed?: boolean;
+  /** What git reports from its second look on. */
+  later?: { status?: string; head?: string };
+  /** The host archives but cannot remove the directory. */
+  leftBehind?: boolean;
   /** The host refuses to archive, with this warning. */
   blocked?: string;
   /** Commit the new worktree reports. */
@@ -87,7 +91,8 @@ function harness(options: Options = {}) {
           return { archivedAt: null, error: options.blocked, warnings: [{ message: options.blocked }] };
         }
         workspaces.delete(id);
-        return { archivedAt: "now", error: null };
+        const left = options.leftBehind ? { directoryLeftBehind: { path: "/trees/x", reason: "busy" } } : {};
+        return { archivedAt: "now", error: null, ...left };
       },
     },
     terminals: {
@@ -121,7 +126,7 @@ function harness(options: Options = {}) {
         await at("hosts");
         return {
           self: { serverId: "srv-local", label: "desk" },
-          hosts: remotes.map((host, i) => ({ registrationId: `reg-${i}`, status: "online", ...host })),
+          hosts: remotes.map((host, i) => ({ registrationId: `reg-${i}`, status: "online", version: "0.22.1", ...host })),
         };
       },
       client: async (serverId: string) => {
@@ -133,19 +138,25 @@ function harness(options: Options = {}) {
     dispose: async () => assert.fail("the daemon API must never be disposed"),
   } as unknown as PaseoApi;
 
+  let looks = 0;
   const git = (args: string[]) => {
-    const command = args.slice(3).join(" ");
+    const command = args.slice(args.indexOf("--no-optional-locks") + 1).join(" ");
     const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
     const no = { exitCode: 1, stdout: "", stderr: "" };
-    if (command === "rev-parse --is-inside-work-tree") return ok("true\n");
-    if (command.startsWith("status")) return ok(options.status ?? "");
+    if (command === "rev-parse --is-inside-work-tree") {
+      looks += 1;
+      return ok("true\n");
+    }
+    const later = looks > 1 ? options.later : undefined;
+    const head = later?.head ?? HEAD;
+    if (command.startsWith("status")) return ok(later?.status ?? options.status ?? "");
     if (command === "symbolic-ref -q HEAD") return options.detached ? no : ok("refs/heads/main\n");
-    if (command.startsWith("rev-parse --verify")) return ok(`${HEAD}\n`);
+    if (command.startsWith("rev-parse --verify")) return ok(`${head}\n`);
     if (command.endsWith("branch.main.remote")) return ok("origin\0");
     if (command.endsWith("branch.main.merge")) return ok("refs/heads/main\0");
     if (command.endsWith("remote.origin.url")) return ok(`${REPO}\0`);
     if (command.startsWith("ls-remote")) {
-      return ok(`${options.unpushed ? "b".repeat(40) : HEAD}\trefs/heads/main\n`);
+      return ok(`${options.unpushed ? "b".repeat(40) : head}\trefs/heads/main\n`);
     }
     return no;
   };
@@ -224,7 +235,7 @@ test("a remote pick prepares a worktree and returns where to call create_agent",
   assert.equal(h.clients.opened, h.clients.disposed);
   assert.equal(h.made("probe").length, 1);
   assert.equal(h.made("worktree").length, 1);
-  assert.match(h.lines[0]!, /pick_host ok=true .*chosen=tower choiceMs=\d+/);
+  assert.match(h.lines.find((line) => line.startsWith("pick_host"))!, /pick_host ok=true .*chosen=tower choiceMs=\d+/);
 });
 
 test("the second call reuses the probe workspace", async () => {
@@ -535,4 +546,64 @@ test("a cancelled release archives nothing", async () => {
   assert.match(text, /cancelled/);
   assert.deepEqual(h.worktreesLeft(), [target.workspaceId]);
   assert.equal(h.clients.opened, h.clients.disposed);
+});
+
+test("work saved or committed while the hosts were read stops a remote start", async () => {
+  const cases: [Options["later"], RegExp][] = [
+    [{ status: " M file\0" }, /the work changed while the hosts were read: .*uncommitted changes/],
+    [{ head: "d".repeat(40) }, /commit or branch changed while the hosts were read/],
+  ];
+  for (const [later, why] of cases) {
+    const h = harness({ ...busyLocal, later });
+    const { output, text } = await h.call();
+    assert.equal(output.isError, true);
+    assert.match(text, why);
+    assert.equal(h.made("worktree").length, 0);
+    // Nothing started, so nothing counts as a recent placement.
+    assert.equal(h.deps.recent.count("srv-remote", 60_000), 0);
+    assert.equal(h.deps.recent.count("srv-local", 60_000), 0);
+    assert.equal(h.clients.opened, h.clients.disposed);
+  }
+});
+
+test("a remote daemon older than 0.22, or of unknown version, is not used", async () => {
+  for (const version of ["0.21.5", undefined]) {
+    const h = harness({ ...busyLocal, remotes: [{ serverId: "srv-remote", label: "tower", version }] });
+    const { result, text } = await h.call();
+    assert.deepEqual(skippedCodes(result), [["tower", "old-daemon"]]);
+    assert.match(text, /0\.22 or later is needed/);
+    assert.equal(h.clients.opened, 0);
+
+    const released = await h.release({ serverId: "srv-remote", workspaceId: "wks_any" });
+    assert.equal(released.output.isError, true);
+    assert.match(released.text, /not known to be 0\.22 or later/);
+    assert.equal(h.clients.opened, 0);
+  }
+});
+
+test("release_host says when the host left the directory on disk", async () => {
+  const h = harness({ ...busyLocal, leftBehind: true });
+  const target = (await h.call()).result.target!;
+  const { output, text } = await h.release(target);
+  assert.equal(output.isError, undefined, text);
+  assert.match(text, /^Archived workspace .*\n.*left its directory \/trees\/x on disk, tell the user: busy\./);
+});
+
+test("a terminal that arrives after a cancel is killed before the client is disposed", async () => {
+  let terminals = 0;
+  const h: ReturnType<typeof harness> = harness({
+    ...busyLocal,
+    at: async (point) => {
+      // The second terminal is the fetch: the first one read the load.
+      if (point !== "terminal" || ++terminals !== 2) return;
+      h.controller.abort(new Error("stop"));
+      await after(20);
+    },
+  });
+  await h.call();
+  await after(60);
+  const fetch = h.log.lastIndexOf("terminal");
+  const killed = h.log.indexOf("kill", fetch);
+  assert.ok(killed > fetch, h.log.join());
+  assert.ok(h.log.lastIndexOf("dispose srv-remote") > killed, h.log.join());
 });

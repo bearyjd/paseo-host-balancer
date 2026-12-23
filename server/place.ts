@@ -22,6 +22,7 @@ import type {
   CleanupReport,
   Clock,
   CreatedResource,
+  LeftBehind,
   LocalPlacementInput,
   PaseoApi,
   PlaceDeps,
@@ -33,6 +34,7 @@ import type {
   RemotePlacementInput,
   StepReport,
 } from "../shared/types.ts";
+import { releaseClient } from "./load.ts";
 import { systemClock } from "./system.ts";
 
 type WorkspaceHandle = Awaited<ReturnType<PaseoApi["workspaces"]["create"]>>;
@@ -42,6 +44,7 @@ interface ArchiveResult {
   archivedAt?: string | null;
   error?: string | null;
   warnings?: { message: string }[];
+  directoryLeftBehind?: { path: string; reason: string } | undefined;
 }
 
 /** Workspace metadata key naming the agent a worktree was prepared for. */
@@ -51,6 +54,8 @@ const WORKTREE_PREFIX = "hb-";
 
 const CONNECT_TIMEOUT_MS = 15_000;
 const FETCH_DEADLINE_MS = 60_000;
+/** Before the one retry of a failed fetch: another process may hold the refs. */
+const FETCH_RETRY_MS = 1000;
 const VERIFY_DEADLINE_MS = 15_000;
 const CREATE_TIMEOUT_MS = 120_000;
 /** How long a cancelled call still waits for a create in flight, so it can be archived. */
@@ -63,12 +68,15 @@ const FETCH_SCRIPT = [
   'if [ -z "$GIT_SSH_COMMAND$GIT_SSH" ] && ! git config --get core.sshCommand >/dev/null; then',
   "  export GIT_SSH_COMMAND='ssh -oBatchMode=yes'",
   "fi",
-  // Every branch: a single-branch clone would otherwise never get the caller's commit.
-  "GIT_TERMINAL_PROMPT=0 git fetch --quiet origin '+refs/heads/*:refs/remotes/origin/*'",
+  // Every branch: a single-branch clone would otherwise never get the caller's commit. Pruned,
+  // or a deleted branch "a" blocks every later fetch of a branch "a/b".
+  "GIT_TERMINAL_PROMPT=0 git fetch --quiet --prune origin '+refs/heads/*:refs/remotes/origin/*'",
 ].join("\n");
 const VERIFY_SCRIPT = "git rev-parse HEAD";
 
 class Unsettled extends Error {}
+/** A remote command that ran and failed. */
+class NonZeroExit extends Error {}
 
 /**
  * Waits for work for at most limitMs, or graceMs after a cancel. Past that it rejects with
@@ -97,6 +105,43 @@ async function bounded<T>(
     return await Promise.race([work, giveUp]);
   } finally {
     timers.abort();
+  }
+}
+
+/** The last fetch queued for each mapped checkout. */
+const fetchTurns = new Map<string, Promise<void>>();
+
+/**
+ * Runs work when every earlier call with the same key has finished: concurrent fetches in one
+ * checkout fail each other with "cannot lock ref". A cancel ends the wait, not the work, which
+ * handles its own.
+ */
+async function inTurn<T>(key: string, signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+  const previous = fetchTurns.get(key) ?? Promise.resolve();
+  let finish = () => {};
+  const done = new Promise<void>((resolve) => (finish = resolve));
+  const tail = previous.then(() => done);
+  fetchTurns.set(key, tail);
+  let stopWaiting = () => {};
+  try {
+    signal.throwIfAborted();
+    await Promise.race([
+      previous,
+      new Promise<never>((_, reject) => {
+        const abort = () => reject(signal.reason);
+        signal.addEventListener("abort", abort, { once: true });
+        stopWaiting = () => signal.removeEventListener("abort", abort);
+      }),
+    ]);
+    stopWaiting();
+    signal.throwIfAborted();
+    return await work();
+  } finally {
+    stopWaiting();
+    finish();
+    void tail.then(() => {
+      if (fetchTurns.get(key) === tail) fetchTurns.delete(key);
+    });
   }
 }
 
@@ -134,12 +179,13 @@ interface Ledger {
 const newLedger = (): Ledger => ({ steps: [], created: [], unverified: [] });
 
 async function fail(
-  clock: Clock,
+  deps: Pick<PlaceDeps, "clock" | "log">,
   api: PaseoApi | null,
   ledger: Ledger,
   error: unknown,
   signal: AbortSignal,
 ): Promise<PlacementFailure> {
+  const { clock } = deps;
   // Read before cleanup: a cancel that arrives during it did not cause this failure.
   const cancelled = signal.aborted;
   // Cleanup deliberately ignores the signal: a cancelled call still has to clean up.
@@ -148,6 +194,13 @@ async function fail(
       ? await archiveCreated(api, ledger.created, clock)
       : { archived: [], failed: [] };
   cleanup.failed.push(...ledger.unverified);
+  // Logged because a cancelled call's answer reaches nobody.
+  for (const { kind, id, serverId, error: why } of cleanup.failed) {
+    deps.log?.(`COULD NOT ARCHIVE ${kind} ${id} on server ${serverId}: ${why}`);
+  }
+  for (const { id, serverId, path, reason } of cleanup.leftBehind ?? []) {
+    deps.log?.(`directory left behind by workspace ${id} on server ${serverId}: ${path} (${reason})`);
+  }
   return {
     ok: false,
     error: cancelled ? "cancelled" : describe(error),
@@ -157,7 +210,11 @@ async function fail(
   };
 }
 
-/** Runs body with a client for serverId, and disposes it whatever happens. */
+/**
+ * Runs body with a client for serverId, and disposes it whatever happens. The answer does not
+ * wait for the dispose: the daemon throws away the answer of a call cancelled meanwhile, and
+ * whatever that answer named would be left on the host.
+ */
 async function onHost<T>(
   deps: PlaceDeps,
   serverId: string,
@@ -181,14 +238,11 @@ async function onHost<T>(
       });
       return await body(api);
     } catch (error) {
-      return await fail(deps.clock, api, ledger, error, signal);
+      return await fail(deps, api, ledger, error, signal);
     }
   } finally {
-    try {
-      if (api) await bounded(deps.clock, api.dispose(), CLEANUP_TIMEOUT_MS);
-    } catch (error) {
-      console.error("host-balancer: disposing a remote client failed:", describe(error));
-    }
+    // After any terminal that is still to be killed through this client.
+    if (api) void releaseClient(api, deps.clock, deps.clock.now() + CLEANUP_TIMEOUT_MS);
   }
 }
 
@@ -279,7 +333,7 @@ async function prepareOn(
       deadlineAt: clock.now() + budgetMs,
     });
     // The output is not reported: git may print a URL with credentials.
-    if (result.exitCode !== 0) throw new Error(`${command.name} exited with ${result.exitCode}`);
+    if (result.exitCode !== 0) throw new NonZeroExit(`${command.name} exited with ${result.exitCode}`);
     return result.lines;
   }
 
@@ -293,11 +347,23 @@ async function prepareOn(
         signal,
         CANCEL_GRACE_MS,
       );
-      await remoteCommand(
-        probeId,
-        { name: "host-balancer fetch", script: FETCH_SCRIPT, cwd: target.path },
-        FETCH_DEADLINE_MS,
-      );
+      const fetch = () =>
+        remoteCommand(
+          probeId,
+          { name: "host-balancer fetch", script: FETCH_SCRIPT, cwd: target.path },
+          FETCH_DEADLINE_MS,
+        );
+      // Each caller fetches for itself: a fetch already running may be older than its commit.
+      await inTurn(`${serverId}\0${target.path}`, signal, async () => {
+        try {
+          await fetch();
+        } catch (error) {
+          if (!(error instanceof NonZeroExit)) throw error;
+          // Once more, for a process outside this plugin that was fetching the same checkout.
+          await clock.sleep(FETCH_RETRY_MS, signal);
+          await fetch();
+        }
+      });
     });
   }
 
@@ -305,6 +371,7 @@ async function prepareOn(
     const id = `wks_${randomBytes(8).toString("hex")}`;
     const unique = `${WORKTREE_PREFIX}${randomBytes(6).toString("hex")}`;
     const wanted: CreatedResource = { kind: "workspace", id, serverId };
+    deps.log?.(`creating workspace ${id} (worktree ${unique}) on server ${serverId}`);
     const handle = await creating(
       clock,
       ledger,
@@ -376,7 +443,7 @@ export async function prepareRemote(
 
 /** Creates the agent through create, which is the workspace's or the daemon's. */
 async function startAgent(
-  clock: Clock,
+  deps: Pick<PlaceDeps, "clock" | "log">,
   api: PaseoApi,
   ledger: Ledger,
   serverId: string,
@@ -393,9 +460,11 @@ async function startAgent(
   /** Told the agent's workspace, for a create that may have made one itself. */
   inWorkspace: (workspaceId: string | undefined) => void = () => {},
 ) {
+  const { clock } = deps;
   return step(clock, ledger.steps, "agent", async () => {
     const agentId = randomUUID();
     const wanted: CreatedResource = { kind: "agent", id: agentId, serverId };
+    deps.log?.(`creating agent ${agentId} on server ${serverId}`);
     const agent = await creating(
       clock,
       ledger,
@@ -432,7 +501,7 @@ export async function placeRemote(
   return onHost(deps, serverId, ledger, signal, async (api) => {
     const workspace = await prepareOn(deps, api, input, ledger, signal);
     const agent = await startAgent(
-      deps.clock,
+      deps,
       api,
       ledger,
       serverId,
@@ -466,7 +535,7 @@ export async function placeLocal(
   const { serverId, workspaceId, cwd } = input;
   try {
     const agent = await startAgent(
-      clock,
+      deps,
       paseo,
       ledger,
       serverId,
@@ -493,7 +562,7 @@ export async function placeLocal(
       steps: ledger.steps,
     };
   } catch (error) {
-    return fail(clock, paseo, ledger, error, signal);
+    return fail(deps, paseo, ledger, error, signal);
   }
 }
 
@@ -524,6 +593,10 @@ export async function archiveCreated(
         throw new Error([...new Set(why.filter(Boolean))].join("; ") || "the host did not archive it");
       }
       report.archived.push(resource);
+      if (result.directoryLeftBehind) {
+        const { id, serverId } = resource;
+        (report.leftBehind ??= []).push({ id, serverId, ...result.directoryLeftBehind });
+      }
     } catch (error) {
       report.failed.push({ ...resource, error: describe(error) });
     }
@@ -552,7 +625,9 @@ export interface ReleaseInput {
   callerId: string;
 }
 
-export type ReleaseResult = { ok: true; steps: StepReport[] } | PlacementFailure;
+export type ReleaseResult =
+  | { ok: true; steps: StepReport[]; leftBehind: LeftBehind[] }
+  | PlacementFailure;
 
 /**
  * Archives one worktree workspace that was prepared for this caller, with the agents in it.
@@ -577,13 +652,14 @@ export async function releaseRemote(
         throw new Error("pick_host did not prepare that workspace for you, so it is left alone");
       }
     });
-    await step(clock, ledger.steps, "archive", async () => {
+    const leftBehind = await step(clock, ledger.steps, "archive", async () => {
       signal.throwIfAborted();
       const wanted: CreatedResource = { kind: "workspace", id: workspaceId, serverId };
       const report = await archiveCreated(api, [wanted], clock);
       const [refused] = report.failed;
       if (refused) throw new Error(refused.error);
+      return report.leftBehind ?? [];
     });
-    return { ok: true as const, steps: ledger.steps };
+    return { ok: true as const, steps: ledger.steps, leftBehind };
   });
 }

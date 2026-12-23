@@ -19,6 +19,8 @@ interface Options {
   remoteAvailableMb?: number;
   remoteLocalAvailableMb?: number;
   status?: string;
+  /** `git status` from the second look on. */
+  laterStatus?: string;
   remotes?: { serverId: string | null; label: string | null; status?: string }[];
   /** The remote host never answers a connection. */
   unreachable?: boolean;
@@ -90,7 +92,7 @@ function harness(options: Options = {}) {
     hosts: {
       list: async () => ({
         self: { serverId: "srv-local", label: "desk" },
-        hosts: remotes.map((host, i) => ({ registrationId: `reg-${i}`, status: "online", ...host })),
+        hosts: remotes.map((host, i) => ({ registrationId: `reg-${i}`, status: "online", version: "0.22.1", ...host })),
       }),
       client: async () => {
         clients.opened += 1;
@@ -106,11 +108,17 @@ function harness(options: Options = {}) {
     },
   } as unknown as PaseoApi;
 
+  let looks = 0;
   const git = (args: string[]) => {
-    const command = args.slice(3).join(" ");
+    const command = args.slice(args.indexOf("--no-optional-locks") + 1).join(" ");
     const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
-    if (command === "rev-parse --is-inside-work-tree") return ok("true\n");
-    if (command.startsWith("status")) return ok(options.status ?? "");
+    if (command === "rev-parse --is-inside-work-tree") {
+      looks += 1;
+      return ok("true\n");
+    }
+    if (command.startsWith("status")) {
+      return ok((looks > 1 ? options.laterStatus : undefined) ?? options.status ?? "");
+    }
     if (command === "symbolic-ref -q HEAD") return ok("refs/heads/main\n");
     if (command.startsWith("rev-parse --verify")) return ok(`${HEAD}\n`);
     if (command.endsWith("branch.main.remote")) return ok("origin\0");
@@ -274,6 +282,16 @@ test("a remote failure archives the worktree and never falls back to the local h
   assert.match(result.message, /the provider is not installed/);
   assert.equal(h.agents.length, 0);
   assert.deepEqual(h.archived, h.worktrees);
+  assert.equal(h.deps.recent.count("srv-remote", 60_000), 0);
+});
+
+test("work saved while the hosts were read stops a remote start", async () => {
+  const h = harness({ ...busy, laterStatus: " M file.ts\0" });
+  const result = await startOnBestHost(h.deps, press(), signal());
+
+  assert.equal(result.ok, false);
+  assert.match(result.message, /the work changed while the hosts were read/);
+  assert.deepEqual([h.agents.length, h.worktrees.length], [0, 0]);
   assert.equal(h.deps.recent.count("srv-remote", 60_000), 0);
 });
 

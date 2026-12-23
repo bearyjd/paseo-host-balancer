@@ -2,7 +2,7 @@
 // Both use the same choosing and placing code as the pick_host tool. Tests: tests/panel.test.ts
 import type { Deps, HostRef, PlacementResult } from "../shared/types.ts";
 import type { HostRow, Overview, StartResult, StartStatus } from "../shared/rpc.ts";
-import { decideHost, failureText, type PickDeps } from "./pick-host.ts";
+import { decideHost, failureText, recheckSafety, type PickDeps } from "./pick-host.ts";
 import { placeLocal, placeRemote } from "./place.ts";
 import { costOf } from "./score.ts";
 
@@ -108,6 +108,7 @@ export async function startOnBestHost(deps: PanelDeps, input: StartInput, signal
     } else {
       // A remote host is only ever a target when the safety check passed.
       if (!target || !safety.ok) throw new Error("the chosen host has no mapped path or pushed commit");
+      await recheckSafety(deps, cwd, safety.repo, signal);
       placed = await placeRemote(deps, { target, repo: safety.repo, fetchFirst: true, agent }, signal);
     }
     if (!placed.ok) {

@@ -45,8 +45,11 @@ export async function checkGitSafety(
   ): Promise<CommandResult | null> {
     signal.throwIfAborted();
     try {
-      // core.fsmonitor names a program that status would run.
-      return await deps.run("git", ["-c", "core.fsmonitor=false", "--no-optional-locks", ...args], {
+      // core.fsmonitor names a program that status would run. Without safe.bareRepository, a
+      // directory holding HEAD, objects, refs and a config is taken as a repository wherever it
+      // is, and its config can name a command for ls-remote to run.
+      const fixed = ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit", "--no-optional-locks"];
+      return await deps.run("git", [...fixed, ...args], {
         cwd,
         env: { ...NO_PROMPT, ...env },
         signal,
@@ -101,7 +104,8 @@ export async function checkGitSafety(
   const head = revision?.exitCode === 0 ? revision.stdout.trim() : null;
   if (head === null) problem("not-pushed", "HEAD has no commit");
 
-  const [remote] = branch === null ? [] : await config(`branch.${branch}.remote`);
+  // As git does when a key is set more than once: the last remote, but the first merge ref.
+  const remote = branch === null ? undefined : (await config(`branch.${branch}.remote`)).at(-1);
   const [merge] = branch === null ? [] : await config(`branch.${branch}.merge`);
   const upstream =
     remote && remote !== "." && merge?.startsWith("refs/heads/") ? { remote, merge } : null;

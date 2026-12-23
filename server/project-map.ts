@@ -74,12 +74,24 @@ export interface TargetQuery {
   needs: readonly string[];
 }
 
+/**
+ * Whether a remote host's daemon is at least 0.22. Before that, archiving a workspace stops the
+ * agents still running in it, so cleanup and release_host could destroy work and report success.
+ * A version that is not reported counts as too old.
+ */
+export function canArchiveSafely(version: string | null | undefined): boolean {
+  const parts = /^v?(\d+)\.(\d+)\./.exec(version ?? "");
+  return parts !== null && (Number(parts[1]) > 0 || Number(parts[2]) >= 22);
+}
+
 /** One serverId, however many times it is registered. */
 interface KnownHost {
   serverId: string;
   labels: string[];
   online: boolean;
   status: string;
+  /** Of an online registration, when the daemon reported one. */
+  version?: string;
 }
 
 function knownHosts(directory: HostDirectory) {
@@ -113,6 +125,7 @@ function knownHosts(directory: HostDirectory) {
     };
     if (entry.label && !host.labels.includes(entry.label)) host.labels.push(entry.label);
     host.online ||= entry.status === "online";
+    if (entry.status === "online" && entry.version) host.version ??= entry.version;
     byId.set(entry.serverId, host);
   }
 
@@ -144,7 +157,7 @@ const missing = (needs: readonly string[], entry: ProjectHost) =>
  * The remote hosts that may take this repo, and why each other remote host may not. Never lists
  * the local host, even when it is also registered. Excludes, in this order: not online or no
  * serverId ("offline"); a label shared by more than one serverId, the local one included
- * ("ambiguous-label"); safety not ok ("git-unsafe", with the problems in the message); no entry
+ * ("ambiguous-label"); a daemon older than 0.22, or of unknown version ("old-daemon"); safety not ok ("git-unsafe", with the problems in the message); no entry
  * for this repo and label ("not-mapped"); a needed tool not listed ("missing-tools"). Two map
  * keys that normalise to one repo must not be resolved by guessing. Paths come only from
  * `projects`.
@@ -173,6 +186,11 @@ export function selectRemoteTargets(
     const clash = host.labels.find(shared);
     if (clash !== undefined) {
       exclude("ambiguous-label", `the label "${clash}" belongs to more than one host`);
+      continue;
+    }
+    if (!canArchiveSafely(host.version)) {
+      const found = host.version ? `is ${host.version}` : "version is not known";
+      exclude("old-daemon", `its Paseo daemon ${found}, and 0.22 or later is needed`);
       continue;
     }
     if (!safety.ok) {

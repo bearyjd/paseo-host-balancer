@@ -65,12 +65,12 @@ test("what is not a remote URL with a host has no key", () => {
 // ---------------------------------------------------------------------------------------------
 
 function directory(
-  hosts: { serverId: string | null; label: string | null; status?: string }[],
+  hosts: { serverId: string | null; label: string | null; status?: string; version?: string | undefined }[],
   self = { serverId: "srv-local", label: "desk" },
 ): HostDirectory {
   return {
     self,
-    hosts: hosts.map((host) => ({ status: "online", ...host })),
+    hosts: hosts.map((host) => ({ status: "online", version: "0.22.1", ...host })),
   } as unknown as HostDirectory;
 }
 
@@ -107,6 +107,15 @@ test("a mapped, online host is a target, with the path from the map", () => {
 test("the local host is never a remote target, even when registered", () => {
   const result = select([{ serverId: "srv-local", label: "tower" }]);
   assert.deepEqual(result, { targets: [], excluded: [] });
+});
+
+test("a daemon before 0.22, or one that reports no version, is not a target", () => {
+  for (const version of ["0.21.5", "", undefined]) {
+    assert.deepEqual(codes(select([{ ...tower, version }])), ["old-daemon"], String(version));
+  }
+  for (const version of ["0.22.0", "v0.22.1", "0.23.0-beta.1", "1.0.0"]) {
+    assert.equal(select([{ ...tower, version }]).targets.length, 1, version);
+  }
 });
 
 test("offline and never-connected hosts are named", () => {

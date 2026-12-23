@@ -11,9 +11,11 @@ import type {
   GitSafety,
   HostReading,
   HostRef,
+  LeftBehind,
   MappedPath,
   PlaceDeps,
   PrepareResult,
+  PushedRepo,
   RecentPlacements,
   RemoteTarget,
   SpawnResult,
@@ -23,7 +25,7 @@ import type { createSettingsSchema } from "../shared/settings.ts";
 import { checkGitSafety } from "./git-safety.ts";
 import { readLocalLoad, readRemoteLoad } from "./load.ts";
 import { prepareRemote, releaseRemote } from "./place.ts";
-import { localExclusion, probeTargets, selectRemoteTargets } from "./project-map.ts";
+import { canArchiveSafely, localExclusion, probeTargets, selectRemoteTargets } from "./project-map.ts";
 import { chooseHost } from "./score.ts";
 
 export const TOOL_NAME = "pick_host";
@@ -37,6 +39,8 @@ const DESCRIPTION = [
   "and on a remote host makes a fresh git worktree at your current commit.",
   "It does not start the agent: it returns serverId and workspaceId to pass to Paseo's create_agent.",
   "A remote host can be picked only when your working tree is clean and HEAD is pushed.",
+  "As for any Paseo worktree, the worktree.setup commands and terminals in the repository's paseo.json",
+  "run on that host, outside the agent's permission mode.",
   "Set dryRun to see which host would be picked without preparing anything.",
   "When the agent you started on a remote host is done, call release_host.",
 ].join(" ");
@@ -45,6 +49,7 @@ const RELEASE_DESCRIPTION = [
   "Clean up after pick_host: archive the workspace it prepared for you on a remote host, with the finished agent in it.",
   "Call this once you have the result of the agent you started there.",
   "Paseo's archive_workspace works only on this host, so use this for a workspace on another one.",
+  "Archiving runs the worktree.teardown commands of the paseo.json in that worktree on that host.",
   "It refuses any workspace pick_host did not prepare for you. It never forces: if an agent is still running",
   "there or a file is not committed, nothing is changed and it says why.",
   "Commits that were not pushed stay only on that host, so have the agent push what you need first.",
@@ -73,7 +78,6 @@ export type SettingsReader = Pick<PluginSettings<ReturnType<typeof createSetting
 export interface PickDeps extends Omit<PlaceDeps, "paseo"> {
   settings: SettingsReader;
   recent: RecentPlacements;
-  log?: (line: string) => void;
 }
 
 /** The calling agent, as the daemon describes it. Nothing here is tool input. */
@@ -189,6 +193,27 @@ export async function decideHost(
   return { choice, safety, target, release, readings: [...readings, ...unranked] };
 }
 
+/**
+ * Reading the hosts takes seconds, in which the user or another agent may save a file or commit.
+ * Run right before a remote start: throws unless the work is still what the choice was made for.
+ */
+export async function recheckSafety(
+  deps: Pick<Deps, "run">,
+  cwd: string,
+  repo: PushedRepo,
+  signal: AbortSignal,
+): Promise<void> {
+  const now = await checkGitSafety(deps, cwd, signal);
+  if (!now.ok) {
+    const problems = now.problems.map((problem) => problem.message).join("; ");
+    throw new Error(`the work changed while the hosts were read: ${problems}`);
+  }
+  const { repoKey, branch, head } = now.repo;
+  if (repoKey !== repo.repoKey || branch !== repo.branch || head !== repo.head) {
+    throw new Error("the checked-out commit or branch changed while the hosts were read");
+  }
+}
+
 function describeRanked(choice: Choice): string {
   return choice.ranked
     .map(({ host, load, recent, cost }) => {
@@ -216,6 +241,9 @@ function createAgentStep(serverId: string | null, workspaceId: string | null): s
   return `Next step: call Paseo's create_agent with ${JSON.stringify(call)}. ${MODE_NOTE}`;
 }
 
+const leftBehindText = ({ path, reason }: LeftBehind) =>
+  `The host archived the workspace but left its directory ${path} on disk, tell the user: ${reason}.`;
+
 export function failureText(placement: Extract<PrepareResult, { ok: false }>): string {
   const steps = placement.steps
     .map((s) => `${s.step} ${s.ok ? "ok" : `failed (${s.error})`} in ${s.ms} ms`)
@@ -227,6 +255,7 @@ export function failureText(placement: Extract<PrepareResult, { ok: false }>): s
     `Preparing the workspace failed: ${placement.error}.`,
     `Steps: ${steps}.`,
     removed ? `Archived: ${removed}.` : "",
+    ...(placement.cleanup.leftBehind ?? []).map(leftBehindText),
     left ? `COULD NOT ARCHIVE, tell the user: ${left}.` : "",
   ]
     .filter(Boolean)
@@ -302,6 +331,7 @@ export async function pickHost(
 
     // A remote host is only ever a target when the safety check passed.
     if (!target || !safety.ok) throw new Error("the chosen host has no mapped path or pushed commit");
+    await timed(deps, steps, "git again", () => recheckSafety(deps, caller.cwd, safety.repo, signal));
     signal.throwIfAborted();
     const placement = await prepareRemote(
       { ...deps, paseo: deps.paseo },
@@ -383,15 +413,20 @@ export function createReleaseHostTool(deps: PickDeps) {
         if (serverId === directory.self.serverId) {
           return refuse("pick_host prepares no workspace on the local host.");
         }
-        if (!directory.hosts.some((host) => host.serverId === serverId)) {
+        const entries = directory.hosts.filter((host) => host.serverId === serverId);
+        if (entries.length === 0) {
           return refuse("no connected host has that serverId.");
+        }
+        if (!entries.some((host) => canArchiveSafely(host.version))) {
+          return refuse("that host's Paseo daemon is not known to be 0.22 or later, so archive the workspace there.");
         }
         signal.throwIfAborted();
         const result = await releaseRemote({ ...deps, paseo }, { serverId, workspaceId, callerId: agent.id }, signal);
         deps.log?.(`release_host ok=${result.ok}`);
         if (!result.ok) return refuse(`${result.error.replace(/\.+$/, "")}.`);
         // No structuredContent: an agent may be shown that in place of the text.
-        return { text: `Archived workspace ${workspaceId} and the agents in it.` };
+        const left = result.leftBehind.map(leftBehindText);
+        return { text: [`Archived workspace ${workspaceId} and the agents in it.`, ...left].join("\n") };
       } catch (error) {
         return refuse(signal.aborted ? "the call was cancelled." : `${errorText(error)}.`);
       }

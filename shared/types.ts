@@ -95,6 +95,8 @@ export type ProbeWorkspaceProvider = (
 export interface PlaceDeps extends Deps {
   remote: RemoteCommandRunner;
   probeWorkspace: ProbeWorkspaceProvider;
+  /** The plugin log, the only record that survives a cancelled call or a stopping plugin. */
+  log?: (line: string) => void;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -181,6 +183,7 @@ export interface HostReading {
 export type ExclusionCode =
   | "offline"
   | "ambiguous-label"
+  | "old-daemon"
   | "git-unsafe"
   | "not-mapped"
   | "missing-tools"
@@ -286,9 +289,18 @@ export interface CreatedResource {
   serverId: string;
 }
 
+/** A directory the host could not remove while archiving its workspace. */
+export interface LeftBehind {
+  id: string;
+  serverId: string;
+  path: string;
+  reason: string;
+}
+
 export interface CleanupReport {
   archived: CreatedResource[];
   failed: (CreatedResource & { error: string })[];
+  leftBehind?: LeftBehind[];
 }
 
 export interface PlacementFailure {

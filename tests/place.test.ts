@@ -1,10 +1,11 @@
 // A fake daemon API that keeps what was created, so a test can ask what a call left behind.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
 import { archiveCreated, placeLocal, placeRemote, prepareRemote } from "../server/place.ts";
 import type {
   Clock,
@@ -220,7 +221,7 @@ test("a remote placement: fetch, worktree from the commit, HEAD check, then the 
   const [fetch, verify] = h.commands;
   assert.equal(fetch!.workspaceId, "wks_probe");
   assert.equal(fetch!.command.cwd, PATH);
-  assert.match(fetch!.command.script, /GIT_TERMINAL_PROMPT=0 git fetch --quiet origin '\+refs\/heads\/\*:refs\/remotes\/origin\/\*'$/);
+  assert.match(fetch!.command.script, /GIT_TERMINAL_PROMPT=0 git fetch --quiet --prune origin '\+refs\/heads\/\*:refs\/remotes\/origin\/\*'$/);
   assert.equal(verify!.workspaceId, result.workspaceId);
   assert.equal(verify!.command.cwd, undefined);
   assert.equal(verify!.command.script, "git rev-parse HEAD");
@@ -702,4 +703,183 @@ test("archiveCreated takes agents first and tries every one", async () => {
   assert.deepEqual(h.log, ["archive a1", "archive a2", "archive w1"]);
   assert.deepEqual(report.archived.map((r) => r.id), ["a2", "w1"]);
   assert.deepEqual(report.failed.map((r) => [r.id, r.error]), [["a1", "gone"]]);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Fetches in one mapped checkout
+
+const settle = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const signal = () => new AbortController().signal;
+
+test("concurrent placements fetch one at a time in one checkout", async () => {
+  let running = 0;
+  let most = 0;
+  let fetches = 0;
+  const h = harness({
+    at: async (point) => {
+      if (point !== "fetch") return;
+      fetches += 1;
+      most = Math.max(most, ++running);
+      await settle(5);
+      running -= 1;
+    },
+  });
+  const results = await Promise.all(Array.from({ length: 4 }, () => prepareRemote(h.deps, input, signal())));
+  assert.deepEqual(results.map((r) => r.ok), [true, true, true, true]);
+  // Each call fetched for itself, and never beside another.
+  assert.equal(fetches, 4);
+  assert.equal(most, 1);
+});
+
+test("a cancelled wait for the fetch does not let the next one in early", async () => {
+  let running = 0;
+  let most = 0;
+  let open = () => {};
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const h = harness({
+    at: async (point) => {
+      if (point !== "fetch") return;
+      most = Math.max(most, ++running);
+      await gate;
+      running -= 1;
+    },
+  });
+  const first = prepareRemote(h.deps, input, signal());
+  await settle(5);
+  const controller = new AbortController();
+  const second = prepareRemote(h.deps, input, controller.signal);
+  await settle(5);
+  controller.abort();
+  const cancelled = failed(await second);
+  assert.equal(cancelled.cancelled, true);
+  const third = prepareRemote(h.deps, input, signal());
+  await settle(5);
+  assert.equal(h.commands.filter((c) => c.command.name.endsWith("fetch")).length, 1);
+  open();
+  assert.deepEqual([(await first).ok, (await third).ok], [true, true]);
+  assert.equal(most, 1);
+});
+
+test("a failed fetch is tried once more", async () => {
+  for (const failures of [1, 2]) {
+    let fetches = 0;
+    const h = harness();
+    const remote = h.deps.remote;
+    h.deps.remote = async (api, workspaceId, command, options) => {
+      const result = await remote(api, workspaceId, command, options);
+      if (!command.name.endsWith("fetch")) return result;
+      return { ...result, exitCode: ++fetches <= failures ? 1 : 0 };
+    };
+    const result = await prepareRemote(h.deps, input, signal());
+    assert.equal(fetches, 2);
+    assert.equal(result.ok, failures === 1);
+  }
+});
+
+/** An origin and a clone of it, and prepareRemote with the real fetch script run in the clone. */
+function realFetch(t: { after: (fn: () => void) => void }) {
+  for (const name of Object.keys(process.env)) if (name.startsWith("GIT_")) delete process.env[name];
+  const root = mkdtempSync(join(tmpdir(), "hb-fetch-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+      cwd,
+      env,
+      encoding: "utf8",
+    }).trim();
+  git(root, "init", "-q", "-b", "main", "origin");
+  const origin = join(root, "origin");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "one");
+  const mapped = join(root, "mapped");
+  const prepare = () => {
+    const h = harness();
+    const remote = h.deps.remote;
+    h.deps.remote = async (api, workspaceId, command, options) => {
+      if (!command.name.endsWith("fetch")) return remote(api, workspaceId, command, options);
+      const exitCode = await promisify(execFile)("/bin/sh", ["-c", command.script], { cwd: mapped, env }).then(
+        () => 0,
+        () => 1,
+      );
+      return { exitCode, lines: [] };
+    };
+    return prepareRemote(h.deps, input, signal());
+  };
+  return { root, origin, mapped, git, prepare };
+}
+
+test("concurrent placements just after a push all get their fetch, in a real checkout", async (t) => {
+  const { root, origin, mapped, git, prepare } = realFetch(t);
+  const branches = Array.from({ length: 20 }, (_, i) => `b${i}`);
+  for (const branch of branches) git(origin, "branch", branch);
+  git(root, "clone", "-q", `file://${origin}`, mapped);
+  git(origin, "commit", "-q", "--allow-empty", "-m", "two");
+  for (const branch of branches) git(origin, "branch", "-f", branch, "main");
+
+  const results = await Promise.all(Array.from({ length: 5 }, prepare));
+  assert.deepEqual(results.map((r) => (r.ok ? "ok" : r.error)), ["ok", "ok", "ok", "ok", "ok"]);
+  assert.equal(git(mapped, "rev-parse", "origin/b19"), git(origin, "rev-parse", "main"));
+});
+
+test("a branch replaced by one under its name does not block later fetches", async (t) => {
+  const { root, origin, mapped, git, prepare } = realFetch(t);
+  git(origin, "branch", "feat");
+  git(root, "clone", "-q", `file://${origin}`, mapped);
+  git(origin, "branch", "-D", "feat");
+  git(origin, "branch", "feat/new");
+
+  const result = await prepare();
+  assert.equal(result.ok, true, result.ok ? "" : result.error);
+  git(mapped, "rev-parse", "--verify", "origin/feat/new");
+});
+
+// ---------------------------------------------------------------------------------------------
+// What survives a cancelled call or a stopping plugin
+
+test("ids are logged before each create, and whatever could not be archived after it", async () => {
+  const lines: string[] = [];
+  let seen: string[] = [];
+  const h = harness({
+    at: (point) => {
+      if (point === "workspace" || point === "agent") seen = [...lines];
+      if (point === "agent") throw new Error("provider is not available");
+    },
+    archive: (id) => (id.startsWith("wks_") ? { archivedAt: null, error: "busy" } : undefined),
+  });
+  h.deps.log = (line) => lines.push(line);
+  const result = failed(await placeRemote(h.deps, input, signal()));
+  const workspaceId = h.creates.workspace[0].workspaceId;
+  const agentId = h.creates.agent[0].agentId;
+  assert.ok(seen.some((line) => line.includes(`creating workspace ${workspaceId} `) && line.includes("srv-1")));
+  assert.ok(seen.some((line) => line === `creating agent ${agentId} on server srv-1`));
+  assert.deepEqual(result.cleanup.failed.map((r) => r.id), [workspaceId]);
+  assert.ok(lines.includes(`COULD NOT ARCHIVE workspace ${workspaceId} on server srv-1: busy`), lines.join("\n"));
+});
+
+test("a directory the host left behind is reported", async () => {
+  const lines: string[] = [];
+  const h = harness({
+    verifyLines: [],
+    archive: () => ({
+      archivedAt: "now",
+      error: null,
+      directoryLeftBehind: { path: "/trees/hb-1", reason: "uncommitted files" },
+    }),
+  });
+  h.deps.log = (line) => lines.push(line);
+  const result = failed(await placeRemote(h.deps, input, signal()));
+  assert.deepEqual(result.cleanup.archived.map((r) => r.kind), ["workspace"]);
+  assert.deepEqual(result.cleanup.leftBehind?.map((r) => [r.path, r.reason]), [["/trees/hb-1", "uncommitted files"]]);
+  assert.ok(lines.some((line) => line.startsWith("directory left behind") && line.includes("/trees/hb-1")));
+});
+
+test("the answer does not wait for the client to be disposed", { timeout: 5000 }, async () => {
+  const h = harness({ at: (p) => (p === "dispose remote" ? new Promise(() => {}) : undefined) });
+  // The cleanup limit never passes, so only an answer that does not wait for it arrives.
+  const slow: Clock = {
+    now: clock.now,
+    sleep: (ms, abort) => (ms === 30_000 ? new Promise(() => {}) : clock.sleep(ms, abort)),
+  };
+  assert.equal((await placeRemote({ ...h.deps, clock: slow }, input, signal())).ok, true);
+  assert.ok(h.log.includes("dispose remote"));
 });

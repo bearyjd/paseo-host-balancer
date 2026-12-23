@@ -110,7 +110,7 @@ function keepFor(api: PaseoApi, work: Promise<unknown>): void {
 }
 
 /** Disposes a client by the deadline, or in the background after its late work. */
-async function release(api: PaseoApi, clock: Clock, deadlineAt: number): Promise<void> {
+export async function releaseClient(api: PaseoApi, clock: Clock, deadlineAt: number): Promise<void> {
   const dispose = () => api.dispose().catch(ignore);
   const late = lateWork.get(api);
   if (late) void within(Promise.all(late), LATE_CLEANUP_MS, clock).then(dispose);
@@ -360,7 +360,7 @@ export async function readRemoteLoad(
     return { ok: false, reason, ms: clock.now() - start };
   } finally {
     deadline.stop();
-    if (api) await release(api, clock, deadline.at);
+    if (api) await releaseClient(api, clock, deadline.at);
     // A client that arrives after the deadline or a cancel is disposed when it does.
     else opening?.then((client) => client.dispose()).catch(ignore);
   }
