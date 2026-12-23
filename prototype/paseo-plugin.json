@@ -1,0 +1,6 @@
+{
+  "id": "host-balancer-m0",
+  "name": "Host balancer (milestone 0)",
+  "description": "Throwaway prototype: proves a plugin can measure and use a connected host.",
+  "requirements": { "paseo": ">=0.22.1 <0.23.0" }
+}

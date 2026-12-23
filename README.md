@@ -2,7 +2,7 @@
 
 A [Paseo](https://paseo.sh) plugin that places each new agent on the connected host that can run it and is least loaded.
 
-**Status: prototype. Nothing usable yet.** The first milestone is checking that the plugin SDK can do this at all.
+**Status: prototype. Nothing usable yet.** The first milestone, checking that the plugin SDK can do this at all, passed: see [the results](prototype/RESULTS.md).
 
 ## Planned for version 1
 
