@@ -17,6 +17,16 @@ Run on 2026-12-23 with Paseo 0.22.1 on both hosts. The plugin ran in a throwaway
 - **Codex asks for approval.** In its default mode, Codex stopped for permission before the tool ran. Claude was run with permissions bypassed, so whether it asks too is unknown.
 - **Codex may not notice the tool.** With a prompt that forbade looking for it, Codex answered that it had no such tool. With a prompt that allowed tool discovery, it called it. One run each.
 
+## Known defects in the prototype
+
+Found in review and left in place, because version 1 replaces this code:
+
+- The remote client is never disposed, so repeated calls use up connections.
+- A call cancelled during the load read can still start the remote agent.
+- The tool reports success when a step fails, and the 10 s probe limit is approximate.
+- Hosts are matched by label, so two hosts with the same label are ambiguous.
+- The tool accepts any absolute path on the remote host.
+
 ## Not tested
 
 - A remote host that is offline, slow or not Linux (the probe reads `/proc`).
