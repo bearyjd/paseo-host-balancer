@@ -12,7 +12,7 @@ import {
   type Overview,
   type StartResult,
 } from "../shared/rpc.ts";
-import { hostTitle, isProviderModel, loadLines, newRequestId } from "./format.ts";
+import { hostTitle, isProviderModel, loadLines, newRequestId, unknownStart } from "./format.ts";
 
 const POLL_MS = 1000;
 
@@ -36,7 +36,7 @@ export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspac
   const [provider, setProvider] = useState(lastUsed.provider);
   const [modeId, setModeId] = useState(lastUsed.modeId);
   /** The press being handled, and whether the plugin has had the request. */
-  const [job, setJob] = useState<{ requestId: string; sent: boolean } | null>(() => {
+  const [job, setJob] = useState<{ requestId: string; sent: boolean; sendError?: string } | null>(() => {
     const requestId = running.get(workspaceId);
     return requestId ? { requestId, sent: true } : null;
   });
@@ -82,8 +82,7 @@ export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspac
         setJob(null);
         setTrouble("");
         if (status.state === "unknown") {
-          const message = "The plugin has no record of this start. Check the agent list before pressing again.";
-          setResult({ ok: false, message, agent: null });
+          setResult({ ok: false, message: unknownStart(job.sendError), agent: null });
           return;
         }
         setResult(status.result);
@@ -116,14 +115,15 @@ export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspac
     setJob({ requestId, sent: false });
     setResult(null);
     setTrouble("");
+    let sendError: string | undefined;
     try {
       const mode = modeId.trim();
       await start({ requestId, workspaceId, prompt, provider: provider.trim(), ...(mode ? { modeId: mode } : {}) });
     } catch (error) {
       // It may have arrived all the same; asking for its status tells.
-      setTrouble(`The start request failed: ${errorText(error)}`);
+      sendError = errorText(error);
     }
-    setJob({ requestId, sent: true });
+    setJob({ requestId, sent: true, ...(sendError === undefined ? {} : { sendError }) });
   }
 
   const { colors } = theme;

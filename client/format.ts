@@ -34,3 +34,9 @@ export const isProviderModel = (text: string) => /^[^/\s]+\/\S+$/.test(text.trim
 
 /** Matches the request id the server accepts. */
 export const newRequestId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10).padEnd(8, "0")}`;
+
+/** For a start the plugin does not know. A request it refused never got there, so say why. */
+export function unknownStart(sendError: string | undefined): string {
+  const next = "The plugin has no record of this start. Check the agent list before pressing again.";
+  return sendError === undefined ? next : `The start request failed: ${sendError}\n${next}`;
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hostTitle, isProviderModel, loadLines, newRequestId } from "../client/format.ts";
+import { hostTitle, isProviderModel, loadLines, newRequestId, unknownStart } from "../client/format.ts";
 import { startRpc, type HostRow } from "../shared/rpc.ts";
 
 const row: HostRow = {
@@ -40,4 +40,9 @@ test("the panel's request ids are accepted by the server", () => {
   assert.equal(new Set(ids).size, ids.length);
   const shape = startRpc.input.shape.requestId;
   for (const id of ids) assert.equal(shape.safeParse(id).success, true, id);
+});
+
+test("a refused start request keeps its reason", () => {
+  assert.match(unknownStart("prompt: too long"), /^The start request failed: prompt: too long\n.*no record/);
+  assert.match(unknownStart(undefined), /^The plugin has no record/);
 });
