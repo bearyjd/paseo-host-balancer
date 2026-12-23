@@ -43,8 +43,8 @@ const probe = defineAgentTool({
     let workspaceId: string | undefined;
     report.workspace = await step(async () => {
       const workspace = await remote.workspaces.create({
-        // "managed_directory" is refused on 0.22.1: the client a plugin gets does not
-        // advertise the projectless_workspaces capability.
+        // "managed_directory" returns an error on 0.22.1 because the client a plugin gets
+        // does not advertise projectless_workspaces, yet the workspace is still created.
         source: { kind: "directory", path },
         title: "host-balancer m0",
         background: true,

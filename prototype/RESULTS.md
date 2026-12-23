@@ -14,11 +14,15 @@ Run on 2026-12-23 with Paseo 0.22.1 on both hosts. The plugin ran in a throwaway
 - **A probe needs a workspace on the remote host.** Terminals belong to a workspace. This prototype opens a new background workspace per call and leaves it, so version 1 must reuse one or archive it.
 - **No managed directories.** Creating a `managed_directory` workspace fails with "Projectless workspaces require a newer client", because the client a plugin gets does not advertise that capability. The error is misleading: the remote host still created the workspace, and it had to be found and archived by hand. Version 1 must open a real path, which the project map provides.
 - **Opening a new path registers a project** on the remote host.
-- **Codex asks for approval.** In its default mode, Codex stopped for permission before the tool ran.
+- **Codex asks for approval.** In its default mode, Codex stopped for permission before the tool ran. Claude was run with permissions bypassed, so whether it asks too is unknown.
 - **Codex may not notice the tool.** With a prompt that forbade looking for it, Codex answered that it had no such tool. With a prompt that allowed tool discovery, it called it. One run each.
 
 ## Not tested
 
 - A remote host that is offline, slow or not Linux (the probe reads `/proc`).
+- Claude's default permission mode when calling the tool.
+- Ownership: the remote agent was created without `parent`, so nothing here shows that the caller owns it or hears when it finishes.
+- Real work on the remote host. The remote agent only echoed a nonce, with no mode set, so tool use and approvals there are unproven.
+- Running beside other plugins. The test home had only this one.
 - Remote agents other than Claude.
 - A remote registration with fewer permissions; the one used had all of them.
