@@ -2,9 +2,30 @@
 
 A [Paseo](https://paseo.sh) plugin that picks which connected host a new agent should run on, by current load, and prepares a workspace there.
 
-**Status: version 1 in progress, not released.** The agent tools and the app panel work against Paseo 0.22.1. See [the prototype results](prototype/RESULTS.md) for what was learned first.
+**Status: version 1, not released.** Tested against Paseo 0.22.1 on two Linux hosts: see [the results](docs/RESULTS.md) for what passed, what did not and what was not tested, and [the prototype results](prototype/RESULTS.md) for what was learned first.
 
 Paseo plugins run unsandboxed as the daemon user. Read the code before installing one.
+
+## Requirements
+
+- Paseo 0.22.1 or a later 0.22 on the host that runs the plugin, with plugins enabled.
+- Paseo 0.22 or later on every remote host. An older daemon, or one that reports no version, is skipped: before 0.22, archiving a workspace stops the agents still running in it.
+- Linux on every host, `git` 2.38 or later on the host that runs the plugin, and Node.js 22.6 or later for development.
+
+## Install
+
+```sh
+git clone https://github.com/bearyjd/paseo-host-balancer.git
+cd paseo-host-balancer
+npm install --ignore-scripts
+paseo plugin install "$PWD"
+```
+
+`paseo plugin reload host-balancer` picks up a changed checkout, and `paseo plugin logs host-balancer` shows the plugin's log. Then follow [Setup](#setup).
+
+## Usage
+
+Ask an agent to have another agent do the work, on whichever machine is least busy. The agent calls `pick_host`, then Paseo's `create_agent`, then `release_host` when a remote agent is done. Or use the panel in the app. `dryRun` shows the choice and its reasons without preparing anything.
 
 ## The app panel
 
@@ -26,13 +47,15 @@ It does **not** start the agent. It returns `serverId` and `workspaceId`, and th
 | `dryRun` | Say which host would be picked. Creates no worktree. |
 | `title` | Title of the workspace made on a remote host. |
 
-A remote host is only picked when the working tree has no changes and no untracked files and HEAD is the tip of its pushed branch, checked with `git ls-remote`. The remote host fetches every branch of `origin` in its mapped checkout, then makes a new worktree at that commit on a new `hb-...` branch. The tool never uses the existing checkout as the workspace.
+A remote host is only picked when the working tree has no changes and no untracked files and HEAD is the tip of its pushed branch, checked with `git ls-remote`. The check runs again right before the remote workspace is made. The remote host fetches every branch of `origin` in its mapped checkout, one fetch at a time and pruning deleted branches, then makes a new worktree at that commit on a new `hb-...` branch. The tool never uses the existing checkout as the workspace.
+
+**Repository scripts run on the remote host.** As for any Paseo worktree, creating one runs the `worktree.setup` commands and terminals in the repository's `paseo.json`, and archiving it runs `worktree.teardown`. They run outside any agent's permission mode, and the file is whatever the pushed commit (or, at teardown, the worktree) holds. Only map a repository whose committers you trust with that host.
 
 ## The `release_host` tool
 
 Paseo's `archive_workspace` works only on the local host, so the plugin adds `release_host`. The calling agent passes it the `serverId` and `workspaceId` from `pick_host` once the new agent is done, and it archives that workspace and the agents in it.
 
-It only archives a worktree that `pick_host` prepared for that same agent, and it never forces: if an agent is still running there or a file is not committed, nothing changes and the reason is returned. Commits that were not pushed do not block it. They stay on the `hb-...` branch in the mapped checkout on that host, which archiving leaves behind.
+It only archives a worktree that `pick_host` prepared for that same agent, and it never forces: the remote daemon refuses when an agent is still running there or a file is not committed, and the reason is returned. If the daemon archives the workspace but cannot remove its directory, the answer says so. Commits that were not pushed do not block it. They stay on the `hb-...` branch in the mapped checkout on that host, which archiving leaves behind.
 
 Reading a remote host's load needs one background workspace there, titled `host-balancer probe`. It is created on first use and reused.
 
@@ -57,6 +80,8 @@ Reading a remote host's load needs one background workspace there, titled `host-
 
 A host that is not in the map for a repository is not picked. The local host needs no entry; give it one only to say which tools it has.
 
+Project keys are repository URLs in any form (HTTPS, SSH or scp-like). Host keys are the labels of your connected hosts. Settings are read on every call, so no reload is needed.
+
 `values` also takes a `tuning` object. Defaults:
 
 | Name | Default | Meaning |
@@ -76,6 +101,13 @@ The cost of a host is `load1 / cpus + memoryWeight x memory used share + swapWei
 - Linux hosts only: load is read from `/proc`.
 - Uncommitted work is not copied to a remote host.
 - Files marked `assume-unchanged` or `skip-worktree` are not seen as changes.
+- Anything that can write the repository's `.git/config` can make the plugin's `git` calls run commands as the daemon user, for example through `core.sshCommand`. Paseo's own git calls share much of this.
+- The mapped checkout's `origin` is not compared with the project map key. Point each entry at a clone of that repository.
+- With two idle hosts, five calls in a row may all pick the local one: how many it takes before one goes remote grows with the CPU count. See [docs/tuning.md](docs/tuning.md).
+
+### Leftovers
+
+A plugin reload, an update or a daemon restart during a remote start can leave a worktree or a running agent on the remote host, because the plugin's connections close before it can clean up. A cancelled call's answer reaches nobody either. The plugin log records the id of each workspace and agent before creating it, and a line starting `COULD NOT ARCHIVE` for anything it could not remove. Check `paseo plugin logs host-balancer` and archive those on that host.
 
 ## License
 
