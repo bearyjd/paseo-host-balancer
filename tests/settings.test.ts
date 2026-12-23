@@ -19,7 +19,7 @@ test("an empty value gives the defaults from the placement rules", () => {
     swapWeight: 0.25,
     recentPlacementLoad: 2,
     recentWindowMs: 120_000,
-    localPreference: 0.25,
+    localPreference: 0.85,
     minAvailableMb: 2048,
     probeDeadlineMs: 5000,
   });

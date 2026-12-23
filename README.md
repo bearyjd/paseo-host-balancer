@@ -57,7 +57,7 @@ A host that is not in the map for a repository is not picked. The local host nee
 | `swapWeight` | 0.25 | Cost per unit of used swap share. |
 | `recentPlacementLoad` | 2 | Load added for each recent placement. |
 | `recentWindowMs` | 120000 | How long a placement counts as recent. |
-| `localPreference` | 0.25 | The local host wins unless a remote one is cheaper by more. |
+| `localPreference` | 0.85 | The local host wins unless a remote one is cheaper by more. See [docs/tuning.md](docs/tuning.md). |
 | `minAvailableMb` | 2048 | A host with less available memory is skipped. |
 | `probeDeadlineMs` | 5000 | A host with no reading in this time is skipped. |
 

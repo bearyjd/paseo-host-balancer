@@ -19,8 +19,10 @@ const reading = (name: string, over: Partial<HostLoad> = {}, isLocal = false): H
 });
 const local = (over: Partial<HostLoad> = {}) => reading("here", over, true);
 const none = () => 0;
+/** A fixed preference, so that tests of the rule do not move when the default is tuned again. */
+const RULE = { ...DEFAULT_TUNING, localPreference: 0.25 };
 const choose = (readings: HostReading[], excluded: Exclusion[] = [], recent = none) =>
-  chooseHost(readings, recent, DEFAULT_TUNING, excluded);
+  chooseHost(readings, recent, RULE, excluded);
 
 test("the cost adds load per CPU, used memory and used swap", () => {
   const busy = load({ load1: 4, memAvailableMb: 4 * GB, swapFreeMb: 2 * GB });
