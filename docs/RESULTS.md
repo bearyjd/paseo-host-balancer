@@ -35,7 +35,7 @@ An earlier dry run, the first ever on that remote host, **did create something**
 
 With the panel's button, the agent started in a new worktree on the remote host, ran `git rev-parse HEAD` and replied with the local HEAD. The prompt did not contain the hash. The Claude and Codex runs of test 7 got the same hash from their remote agents.
 
-At the shipped `localPreference` the local host would have been chosen at that moment (cost 0.73 against about 0.05).
+At the shipped `localPreference` the local host would have been chosen at that moment (cost 0.60 against 0.06).
 
 ### 3 and 4. Refusals
 
