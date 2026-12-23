@@ -1,0 +1,447 @@
+// The pick_host tool end to end against fake hosts: the real probe, choice and placement code,
+// with only the daemon API, git and the local shell replaced.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ensureProbeWorkspace, runRemoteCommand } from "../server/load.ts";
+import { createPickHostTool, type PickDeps, type PickResult } from "../server/pick-host.ts";
+import { createRecentPlacements } from "../server/recent.ts";
+import { systemClock } from "../server/system.ts";
+import { createSettingsSchema } from "../shared/settings.ts";
+import type { PaseoApi } from "../shared/types.ts";
+
+const HEAD = "a".repeat(40);
+const REPO = "https://example.com/owner/repo.git";
+const MAPPED = "/srv/mapped/repo";
+
+interface Load {
+  load1?: number;
+  availableMb?: number;
+}
+
+const loadLines = ({ load1 = 0, availableMb = 8000 }: Load) => [
+  "HB1 cpus 8",
+  `HB1 load1 ${load1}`,
+  `HB1 MemTotal ${16000 * 1024}`,
+  `HB1 MemAvailable ${availableMb * 1024}`,
+  "HB1 SwapTotal 0",
+  "HB1 SwapFree 0",
+];
+
+interface Options {
+  remotes?: { serverId: string | null; label: string | null; status?: string }[];
+  local?: Load;
+  remote?: Load;
+  tuning?: object;
+  projects?: object;
+  /** `git status --porcelain -z` output. */
+  status?: string;
+  detached?: boolean;
+  unpushed?: boolean;
+  /** Commit the new worktree reports. */
+  worktreeHead?: string;
+  invalidSettings?: boolean;
+  /** Runs at every point a call reaches. May delay, throw or abort. */
+  at?: (point: string) => unknown;
+}
+
+const never = () => new Promise<never>(() => {});
+const after = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function harness(options: Options = {}) {
+  const log: string[] = [];
+  const clients = { opened: 0, disposed: 0 };
+  /** Everything that was created, and whether the call was already cancelled. */
+  const created: { kind: string; late: boolean; source?: any; cwd?: string }[] = [];
+  const workspaces = new Map<string, { id: string; title?: string; workspaceDirectory: string; metadata?: object }>();
+  const controller = new AbortController();
+  const at = async (point: string) => {
+    log.push(point);
+    await options.at?.(point);
+  };
+
+  const remoteApi = (serverId: string) => ({
+    dispose: async () => {
+      clients.disposed += 1;
+      await at(`dispose ${serverId}`);
+    },
+    workspaces: {
+      list: async () => {
+        await at("list");
+        return { entries: [...workspaces.values()], pageInfo: { hasMore: false, nextCursor: null } };
+      },
+      create: async (request: any) => {
+        const kind = request.source.kind === "worktree" ? "worktree" : "probe";
+        created.push({ kind, late: controller.signal.aborted, source: request.source });
+        const id = request.workspaceId ?? `probe-${serverId}`;
+        const directory = request.source.worktreeSlug ?? "probe";
+        workspaces.set(id, { id, title: request.title, workspaceDirectory: `/trees/${directory}` });
+        await at(kind);
+        return { id };
+      },
+      archive: async (id: string) => {
+        await at(`archive`);
+        workspaces.delete(id);
+        return { archivedAt: "now", error: null };
+      },
+    },
+    terminals: {
+      create: async (request: any) => {
+        created.push({ kind: "terminal", late: controller.signal.aborted, cwd: request.cwd });
+        await at("terminal");
+        const script: string = request.args[1];
+        const marker = /HB-END-[0-9a-f]+/.exec(script)![0];
+        const lines = script.includes("HB1 cpus")
+          ? loadLines(options.remote ?? {})
+          : script.includes("rev-parse")
+            ? [options.worktreeHead ?? HEAD]
+            : [];
+        return {
+          capture: async () => {
+            await at("capture");
+            return { lines: [...lines, "", `${marker} 0 .`] };
+          },
+          kill: async () => {
+            await at("kill");
+          },
+        };
+      },
+    },
+  });
+
+  const remotes = options.remotes ?? [{ serverId: "srv-remote", label: "tower" }];
+  const paseo = {
+    hosts: {
+      list: async () => {
+        await at("hosts");
+        return {
+          self: { serverId: "srv-local", label: "desk" },
+          hosts: remotes.map((host, i) => ({ registrationId: `reg-${i}`, status: "online", ...host })),
+        };
+      },
+      client: async (serverId: string) => {
+        clients.opened += 1;
+        await at(`connect ${serverId}`);
+        return remoteApi(serverId);
+      },
+    },
+    dispose: async () => assert.fail("the daemon API must never be disposed"),
+  } as unknown as PaseoApi;
+
+  const git = (args: string[]) => {
+    const command = args.slice(3).join(" ");
+    const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
+    const no = { exitCode: 1, stdout: "", stderr: "" };
+    if (command === "rev-parse --is-inside-work-tree") return ok("true\n");
+    if (command.startsWith("status")) return ok(options.status ?? "");
+    if (command === "symbolic-ref -q HEAD") return options.detached ? no : ok("refs/heads/main\n");
+    if (command.startsWith("rev-parse --verify")) return ok(`${HEAD}\n`);
+    if (command.endsWith("branch.main.remote")) return ok("origin\0");
+    if (command.endsWith("branch.main.merge")) return ok("refs/heads/main\0");
+    if (command.endsWith("remote.origin.url")) return ok(`${REPO}\0`);
+    if (command.startsWith("ls-remote")) {
+      return ok(`${options.unpushed ? "b".repeat(40) : HEAD}\trefs/heads/main\n`);
+    }
+    return no;
+  };
+
+  const settingsSchema = createSettingsSchema();
+  const lines: string[] = [];
+  const deps: PickDeps = {
+    settings: {
+      read: async () => {
+        await at("settings");
+        if (options.invalidSettings) return { status: "invalid", revision: "r", error: "bad value" };
+        const values = settingsSchema.parse({
+          projects: options.projects ?? { [REPO]: { tower: { path: MAPPED } } },
+          tuning: options.tuning ?? {},
+        });
+        return { status: "ready", revision: "r", values };
+      },
+    },
+    recent: createRecentPlacements(systemClock),
+    clock: systemClock,
+    run: async (command, args) => {
+      if (command === "git") return git([...args]);
+      await at("local load");
+      return { exitCode: 0, stdout: loadLines(options.local ?? {}).join("\n"), stderr: "" };
+    },
+    remote: runRemoteCommand,
+    probeWorkspace: ensureProbeWorkspace,
+    log: (line) => lines.push(line),
+  };
+  const tool = createPickHostTool(deps);
+
+  const call = async (input: object = {}, signal: AbortSignal = controller.signal) => {
+    const output = await tool.execute(input, {
+      agent: { id: "caller", cwd: "/home/me/repo", workspaceId: "wks_caller" } as never,
+      paseo,
+      notifications: {} as never,
+      signal,
+    });
+    return { output, result: output.structuredContent as PickResult, text: output.text! };
+  };
+
+  const made = (kind: string) => created.filter((item) => item.kind === kind);
+  const worktreesLeft = () => [...workspaces.keys()].filter((id) => !id.startsWith("probe-"));
+  return { call, controller, log, lines, clients, created, made, workspaces, worktreesLeft, deps };
+}
+
+/** A remote host that is clearly cheaper than the local one. */
+const busyLocal: Options = { local: { load1: 24 } };
+
+const skippedCodes = (result: PickResult) => result.choice!.excluded.map((e) => [e.host, e.code]);
+
+test("a remote pick prepares a worktree and returns where to call create_agent", async () => {
+  const h = harness(busyLocal);
+  const { output, result, text } = await h.call();
+
+  assert.equal(output.isError, false);
+  assert.equal(result.ok, true);
+  assert.equal(result.target!.serverId, "srv-remote");
+  const id = result.target!.workspaceId!;
+  assert.deepEqual(h.worktreesLeft(), [id]);
+  assert.match(text, /Picked "tower"/);
+  assert.match(text, /cheaper than the local host/);
+  assert.ok(text.includes(`create_agent with {"serverId":"srv-remote","workspaceId":"${id}"`), text);
+  assert.ok(text.includes("settings.modeId"));
+  assert.equal(h.clients.opened, h.clients.disposed);
+  assert.equal(h.made("probe").length, 1);
+  assert.equal(h.made("worktree").length, 1);
+  assert.match(h.lines[0]!, /pick_host ok=true .*chosen=tower choiceMs=\d+/);
+});
+
+test("the second call reuses the probe workspace", async () => {
+  const h = harness(busyLocal);
+  await h.call();
+  await h.call();
+  assert.equal(h.made("probe").length, 1);
+});
+
+test("a local pick returns the caller's own workspace and creates nothing", async () => {
+  const h = harness();
+  const { result, text } = await h.call();
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.target, { serverId: "srv-local", workspaceId: "wks_caller" });
+  assert.equal(h.made("worktree").length, 0);
+  assert.ok(text.includes('create_agent with {"workspaceId":"wks_caller"'), text);
+  assert.equal(h.deps.recent.count("srv-local", 60_000), 1);
+});
+
+test("a dry run names the choice, creates no worktree and records nothing", async () => {
+  const h = harness(busyLocal);
+  for (let i = 0; i < 3; i += 1) {
+    const { result, text } = await h.call({ dryRun: true });
+    assert.equal(result.ok, true);
+    assert.equal(result.target, null);
+    assert.equal(result.placement, null);
+    assert.match(text, /Dry run: would pick "tower"/);
+  }
+  assert.equal(h.made("worktree").length, 0);
+  assert.equal(h.deps.recent.count("srv-remote", 60_000), 0);
+  assert.equal(h.clients.opened, h.clients.disposed);
+});
+
+test("hosts are addressed by serverId, and a label shared by two hosts is refused", async () => {
+  const h = harness({
+    ...busyLocal,
+    remotes: [
+      { serverId: "srv-a", label: "tower" },
+      { serverId: "srv-b", label: "tower" },
+    ],
+  });
+  const { result, text } = await h.call();
+
+  assert.equal(result.target!.serverId, "srv-local");
+  assert.deepEqual(skippedCodes(result), [
+    ["tower", "ambiguous-label"],
+    ["tower", "ambiguous-label"],
+  ]);
+  assert.match(text, /belongs to more than one host/);
+  assert.equal(h.clients.opened, 0);
+});
+
+test("a dirty tree, an unpushed commit and a detached HEAD each refuse the remote host", async () => {
+  const cases: [Options, RegExp][] = [
+    [{ status: " M file\0" }, /uncommitted changes/],
+    [{ status: "?? new\0" }, /untracked files/],
+    [{ unpushed: true }, /not the tip of the upstream branch/],
+    [{ detached: true }, /HEAD is not on a branch/],
+  ];
+  for (const [options, why] of cases) {
+    const h = harness({ ...busyLocal, ...options });
+    const { result, text } = await h.call();
+    assert.deepEqual(skippedCodes(result), [["tower", "git-unsafe"]]);
+    assert.equal(result.target!.serverId, "srv-local");
+    assert.match(text, why);
+    assert.match(text, /Skipped tower/);
+    assert.equal(h.clients.opened, 0, "no connection to a refused host");
+  }
+});
+
+test("a repo missing from the map refuses the remote host", async () => {
+  const h = harness({ ...busyLocal, projects: {} });
+  const { result, text } = await h.call();
+  assert.deepEqual(skippedCodes(result), [["tower", "not-mapped"]]);
+  assert.match(text, /Skipped tower \(the project map has no path/);
+  assert.equal(h.created.length, 0);
+});
+
+test("a needed tool excludes the local and the remote host alike", async () => {
+  const projects = (local: string[], remote: string[]) => ({
+    [REPO]: { desk: { path: "/home/me/repo", tools: local }, tower: { path: MAPPED, tools: remote } },
+  });
+  const there = harness({ projects: projects([], ["docker"]) });
+  const first = await there.call({ needs: ["docker"] });
+  assert.equal(first.result.target!.serverId, "srv-remote");
+  assert.deepEqual(skippedCodes(first.result), [["desk", "missing-tools"]]);
+
+  const here = harness({ ...busyLocal, projects: projects(["docker"], []) });
+  const second = await here.call({ needs: ["docker"] });
+  assert.equal(second.result.target!.serverId, "srv-local");
+  assert.deepEqual(skippedCodes(second.result), [["tower", "missing-tools"]]);
+});
+
+test("a path from the caller is refused, and remote paths come only from the map", async () => {
+  const refused = harness(busyLocal);
+  for (const input of [{ path: "/etc" }, { cwd: "/etc" }]) {
+    const { output, text } = await refused.call(input);
+    assert.equal(output.isError, true);
+    assert.match(text, /Nothing was started: invalid input/);
+  }
+  assert.deepEqual(refused.log, []);
+
+  const h = harness(busyLocal);
+  await h.call({ needs: [], title: "/etc" });
+  assert.equal(h.made("probe")[0]!.source.path, MAPPED);
+  assert.equal(h.made("worktree")[0]!.source.cwd, MAPPED);
+  // The verify terminal runs in the new worktree itself, with no directory given.
+  assert.deepEqual([...new Set(h.made("terminal").map((t) => t.cwd))].sort(), [MAPPED, undefined].sort());
+});
+
+test("five calls do not all pick one host, one after another or at once", async () => {
+  const sequential = harness();
+  const first: string[] = [];
+  for (let i = 0; i < 5; i += 1) first.push((await sequential.call()).result.target!.serverId);
+  assert.equal(new Set(first).size, 2, first.join());
+
+  // Every remote reading arrives at the same moment, so the five choices happen back to back.
+  let waiting = 0;
+  let open = () => {};
+  const together = new Promise<void>((resolve) => (open = resolve));
+  const concurrent = harness({
+    at: (point) => {
+      if (point !== "capture" || waiting >= 5) return;
+      if (++waiting === 5) open();
+      return together;
+    },
+  });
+  const results = await Promise.all(Array.from({ length: 5 }, () => concurrent.call()));
+  const second = results.map((r) => r.result.target!.serverId);
+  assert.equal(new Set(second).size, 2, second.join());
+});
+
+test("when no host qualifies nothing is started and every reason is given", async () => {
+  const h = harness({ local: { availableMb: 100 }, remote: { availableMb: 200 } });
+  const { output, result, text } = await h.call();
+  assert.equal(output.isError, true);
+  assert.equal(result.target, null);
+  assert.match(text, /Nothing was started: no host qualifies/);
+  assert.match(text, /desk \(100 MB available/);
+  assert.match(text, /tower \(200 MB available/);
+  assert.equal(h.made("worktree").length, 0);
+});
+
+test("a host that never connected is skipped by name", async () => {
+  const h = harness({ remotes: [{ serverId: null, label: "gone", status: "connecting" }] });
+  const { result, text } = await h.call();
+  assert.deepEqual(skippedCodes(result), [["gone", "offline"]]);
+  assert.match(text, /Skipped gone/);
+});
+
+test("a failed step returns isError with the step report, archives and records nothing", async () => {
+  const h = harness({ ...busyLocal, worktreeHead: "c".repeat(40) });
+  const { output, result, text } = await h.call();
+
+  assert.equal(output.isError, true);
+  assert.equal(result.ok, false);
+  assert.equal(result.target, null);
+  assert.match(text, /no fallback to another host/);
+  assert.match(text, /connect ok in \d+ ms; fetch ok in \d+ ms; worktree ok in \d+ ms; verify failed/);
+  assert.match(text, /Archived: workspace wks_/);
+  assert.deepEqual(h.worktreesLeft(), []);
+  assert.equal(h.deps.recent.count("srv-remote", 60_000), 0);
+  assert.equal(h.clients.opened, h.clients.disposed);
+});
+
+test("invalid settings are an error and reach no host", async () => {
+  const h = harness({ invalidSettings: true });
+  const { output, text } = await h.call();
+  assert.equal(output.isError, true);
+  assert.match(text, /settings are invalid: bad value/);
+  assert.deepEqual(h.log, ["settings"]);
+});
+
+test("a cancel at any point creates nothing more and leaves no worktree or client", async () => {
+  const clean = harness(busyLocal);
+  await clean.call();
+  const points = clean.log.length;
+  assert.ok(points > 12, clean.log.join());
+
+  for (let stop = 0; stop < points; stop += 1) {
+    let seen = 0;
+    const h = harness({
+      ...busyLocal,
+      at: () => {
+        if (seen++ === stop) h.controller.abort(new Error("stop"));
+      },
+    });
+    const { result } = await h.call();
+    await after(20);
+    const where = `cancelled at point ${stop} (${clean.log[stop]})`;
+    assert.deepEqual(h.created.filter((item) => item.late), [], where);
+    assert.equal(h.clients.opened, h.clients.disposed, where);
+    if (!result.ok) {
+      assert.deepEqual(h.worktreesLeft(), [], where);
+      assert.equal(h.deps.recent.count("srv-remote", 60_000), 0, where);
+    } else {
+      // Only a cancel that arrives after the last check may still succeed.
+      assert.match(clean.log[stop]!, /^dispose/, where);
+    }
+  }
+});
+
+test("a call cancelled before it starts reaches no host", async () => {
+  const h = harness(busyLocal);
+  h.controller.abort();
+  const { output, text } = await h.call();
+  assert.equal(output.isError, true);
+  assert.match(text, /cancelled/);
+  assert.deepEqual(h.log, []);
+});
+
+test("one deadline covers a whole probe, and a silent host is skipped by name", async () => {
+  // Each step is inside the deadline on its own; together they are not.
+  const slow = harness({
+    ...busyLocal,
+    tuning: { probeDeadlineMs: 400 },
+    at: async (point) => {
+      if (point.startsWith("connect") || point === "list" || point === "capture") await after(180);
+    },
+  });
+  const first = await slow.call();
+  assert.deepEqual(skippedCodes(first.result), [["tower", "no-reading"]]);
+  assert.match(first.text, /no reading within 0.4 s/);
+
+  const silent = harness({
+    ...busyLocal,
+    tuning: { probeDeadlineMs: 400 },
+    at: (point) => (point === "capture" ? never() : undefined),
+  });
+  const started = Date.now();
+  const second = await silent.call();
+  assert.ok(Date.now() - started < 1500, `${Date.now() - started} ms`);
+  assert.equal(second.result.target!.serverId, "srv-local");
+  assert.match(second.text, /Skipped tower \(no load reading: no reading within 0.4 s/);
+  assert.equal(silent.clients.opened, silent.clients.disposed);
+});

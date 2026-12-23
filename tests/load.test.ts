@@ -502,10 +502,11 @@ function shellHost() {
     },
     terminals: {
       create: async ({ command, args }: { command: string; args: string[] }) => {
-        const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+        // A terminal is one stream. Two pipes can deliver stderr after the end marker.
+        const [flag, script] = args;
+        const child = spawn(command, [flag!, `exec 2>&1\n${script}`], { stdio: ["ignore", "pipe", "ignore"] });
         let text = "";
         child.stdout.on("data", (chunk) => (text += chunk));
-        child.stderr.on("data", (chunk) => (text += chunk));
         return {
           capture: async () => ({ lines: text.split("\n") }),
           kill: async () => {

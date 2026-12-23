@@ -1,18 +1,69 @@
 # paseo-host-balancer
 
-A [Paseo](https://paseo.sh) plugin that places each new agent on the connected host that can run it and is least loaded.
+A [Paseo](https://paseo.sh) plugin that picks which connected host a new agent should run on, by current load, and prepares a workspace there.
 
-**Status: prototype. Nothing usable yet.** The first milestone showed that a plugin can list hosts, create an agent on another host, read that host's load and offer a tool to agents. Choosing a host is not built yet. See [the results](prototype/RESULTS.md).
-
-## Planned for version 1
-
-- An agent tool, `spawn_balanced`, that checks the hosts, picks one, creates the agent there and says why.
-- A project map: which hosts have each repo and its build tools.
-- Scoring on load per CPU thread, available memory and swap use, preferring the local host when it is close.
-- No remote placement when the branch has uncommitted or unpushed work.
-- A dry run that shows the choice and starts nothing.
+**Status: version 1 in progress, not released.** The agent tool works against Paseo 0.22.1. There is no app UI yet. See [the prototype results](prototype/RESULTS.md) for what was learned first.
 
 Paseo plugins run unsandboxed as the daemon user. Read the code before installing one.
+
+## The `pick_host` tool
+
+Agents get a tool called `pick_host`. It reads the load of the local host and of every connected host that has the repository, picks one, and says why and which hosts it skipped.
+
+It does **not** start the agent. It returns `serverId` and `workspaceId`, and the calling agent passes them to Paseo's own `create_agent`, so that the new agent reports back to its caller. Set `settings.modeId` there: an agent that has to ask for approval on another host waits where nobody is looking.
+
+| Input | Meaning |
+| --- | --- |
+| `needs` | Tools the host must have, as named in the project map. |
+| `dryRun` | Say which host would be picked. Creates no worktree. |
+| `title` | Title of the workspace made on a remote host. |
+
+A remote host is only picked when the working tree has no changes and no untracked files and HEAD is the tip of its pushed branch, checked with `git ls-remote`. The remote host runs `git fetch origin` in its mapped checkout, then makes a new worktree at that commit on a new `hb-...` branch. The tool never uses the existing checkout as the workspace.
+
+The workspace stays until you archive it. Paseo's agent tools cannot archive a workspace on another host, so do that in the app. Archiving leaves the `hb-...` branch in the mapped checkout.
+
+Reading a remote host's load needs one background workspace there, titled `host-balancer probe`. It is created on first use and reused.
+
+## Setup
+
+1. Connect the other host to your daemon, and give it a label.
+2. Clone the repository on it.
+3. Write the project map to `<paseo home>/plugin-settings/host-balancer/host-balancer.json`:
+
+```json
+{
+  "version": 1,
+  "values": {
+    "projects": {
+      "https://github.com/owner/repo.git": {
+        "remote-label": { "path": "/absolute/path/to/the/clone", "tools": ["node"] }
+      }
+    }
+  }
+}
+```
+
+A host that is not in the map for a repository is not picked. The local host needs no entry; give it one only to say which tools it has.
+
+`values` also takes a `tuning` object. Defaults:
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `memoryWeight` | 0.5 | Cost per unit of used memory share. |
+| `swapWeight` | 0.25 | Cost per unit of used swap share. |
+| `recentPlacementLoad` | 2 | Load added for each recent placement. |
+| `recentWindowMs` | 120000 | How long a placement counts as recent. |
+| `localPreference` | 0.25 | The local host wins unless a remote one is cheaper by more. |
+| `minAvailableMb` | 2048 | A host with less available memory is skipped. |
+| `probeDeadlineMs` | 5000 | A host with no reading in this time is skipped. |
+
+The cost of a host is `load1 / cpus + memoryWeight x memory used share + swapWeight x swap used share`. The lowest wins.
+
+## Limits
+
+- Linux hosts only: load is read from `/proc`.
+- Uncommitted work is not copied to a remote host.
+- Files marked `assume-unchanged` or `skip-worktree` are not seen as changes.
 
 ## License
 

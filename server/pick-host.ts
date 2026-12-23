@@ -1,0 +1,336 @@
+// The pick_host tool: chooses the host for a new agent and prepares its workspace there. It starts
+// no agent, because an agent the plugin creates on another host does not report back to its
+// caller. The caller starts it with Paseo's own create_agent. Tests: tests/pick-host.test.ts
+import { defineAgentTool, type PluginSettings } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import type {
+  BalancerSettings,
+  Choice,
+  Deps,
+  Exclusion,
+  GitSafety,
+  HostReading,
+  HostRef,
+  MappedPath,
+  PlaceDeps,
+  PrepareResult,
+  RecentPlacements,
+  RemoteTarget,
+  SpawnResult,
+  StepReport,
+} from "../shared/types.ts";
+import type { createSettingsSchema } from "../shared/settings.ts";
+import { checkGitSafety } from "./git-safety.ts";
+import { readLocalLoad, readRemoteLoad } from "./load.ts";
+import { prepareRemote } from "./place.ts";
+import { localExclusion, selectRemoteTargets } from "./project-map.ts";
+import { chooseHost } from "./score.ts";
+
+export const TOOL_NAME = "pick_host";
+
+const DESCRIPTION = [
+  "Choose which host (computer) a new agent should run on, by current load, and prepare a workspace there.",
+  "Use this FIRST whenever you are about to start, spawn, delegate to or hand off to another agent for work",
+  "in this git repository, and when asked to balance load or to run something on another or less busy machine.",
+  "It compares CPU load, memory and swap on this host and on the connected hosts that have this repository,",
+  "and on a remote host makes a fresh git worktree at your current commit.",
+  "It does not start the agent: it returns serverId and workspaceId to pass to Paseo's create_agent.",
+  "A remote host can be picked only when your working tree is clean and HEAD is pushed.",
+  "Set dryRun to see which host would be picked without preparing anything.",
+].join(" ");
+
+const inputSchema = z.strictObject({
+  needs: z
+    .array(z.string().trim().min(1).max(40))
+    .max(20)
+    .default(() => [])
+    .describe("Build tools the host must have, as named in the project map, for example node or docker."),
+  dryRun: z.boolean().default(false).describe("Only say which host would be picked."),
+  title: z.string().trim().min(1).max(60).optional().describe("Title for a workspace made on a remote host."),
+});
+
+export type PickInput = z.output<typeof inputSchema>;
+
+export type SettingsReader = Pick<PluginSettings<ReturnType<typeof createSettingsSchema>>, "read">;
+
+/** What one plugin instance keeps. The daemon API comes with each call. */
+export interface PickDeps extends Omit<PlaceDeps, "paseo"> {
+  settings: SettingsReader;
+  recent: RecentPlacements;
+  log?: (line: string) => void;
+}
+
+/** The calling agent, as the daemon describes it. Nothing here is tool input. */
+export interface Caller {
+  cwd: string;
+  workspaceId: string | null;
+}
+
+export interface PickResult extends SpawnResult {
+  /** Where to start the agent. Null for a dry run, a failure and when nothing was chosen. */
+  target: { serverId: string; workspaceId: string | null } | null;
+  /** Steps before preparation. Preparation reports its own in `placement`. */
+  steps: StepReport[];
+  /** Wall time of the whole call, and of choosing alone. */
+  ms: { choice: number; total: number };
+}
+
+export interface Decision {
+  choice: Choice;
+  safety: GitSafety;
+  /** The chosen remote host and its mapped path. Null for the local host. */
+  target: RemoteTarget | null;
+  /** Takes the recorded placement back, when nothing was started. */
+  release: () => void;
+}
+
+async function timed<T>(deps: Pick<Deps, "clock">, steps: StepReport[], step: string, work: () => Promise<T>) {
+  const started = deps.clock.now();
+  try {
+    const value = await work();
+    steps.push({ step, ok: true, ms: deps.clock.now() - started });
+    return value;
+  } catch (error) {
+    steps.push({ step, ok: false, ms: deps.clock.now() - started, error: errorText(error) });
+    throw error;
+  }
+}
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const hostName = (host: HostRef) => (host.isLocal ? "the local host" : `"${host.label || host.serverId}"`);
+
+/**
+ * Reads the load of every eligible host and chooses one. With `record`, the choice is counted as a
+ * recent placement in the same synchronous step, so calls made at once do not all pick one host.
+ */
+export async function decideHost(
+  deps: PickDeps & Pick<Deps, "paseo">,
+  query: { cwd: string; needs: readonly string[]; record: boolean },
+  settings: BalancerSettings,
+  signal: AbortSignal,
+  steps: StepReport[] = [],
+): Promise<Decision> {
+  const { projects, tuning } = settings;
+  const deadlineMs = tuning.probeDeadlineMs;
+  signal.throwIfAborted();
+  const [directory, safety] = await Promise.all([
+    timed(deps, steps, "hosts", () => deps.paseo.hosts.list()),
+    timed(deps, steps, "git", () => checkGitSafety(deps, query.cwd, signal)),
+  ]);
+  signal.throwIfAborted();
+
+  const needs = query.needs;
+  const { targets, excluded } = selectRemoteTargets({ projects, directory, needs, safety });
+  const repoKey = safety.ok ? safety.repo.repoKey : safety.repoKey;
+  const barred = localExclusion({ projects, directory, needs, repoKey });
+  const local: HostRef = {
+    serverId: directory.self.serverId,
+    label: directory.self.label,
+    isLocal: true,
+  };
+
+  const probe = async (host: HostRef, path: MappedPath | null): Promise<HostReading> => {
+    const options = { signal, deadlineMs };
+    const reading =
+      path === null
+        ? await readLocalLoad(deps, options)
+        : await readRemoteLoad(deps, { serverId: host.serverId, path }, options);
+    const step = `load ${host.isLocal ? "local" : host.label}`;
+    steps.push({ step, ok: reading.ok, ms: reading.ms, ...(reading.ok ? {} : { error: reading.reason }) });
+    return { host, reading };
+  };
+  const readings = await Promise.all([
+    ...(barred ? [] : [probe(local, null)]),
+    ...targets.map((target) => probe(target.host, target.path)),
+  ]);
+  signal.throwIfAborted();
+
+  const skipped: Exclusion[] = barred ? [barred, ...excluded] : excluded;
+  // No await from here to record().
+  const choice = chooseHost(
+    readings,
+    (serverId) => deps.recent.count(serverId, tuning.recentWindowMs),
+    tuning,
+    skipped,
+  );
+  const chosen = choice.chosen?.host;
+  const release = chosen && query.record ? deps.recent.record(chosen.serverId) : () => {};
+  const target =
+    chosen && !chosen.isLocal ? (targets.find((t) => t.host.serverId === chosen.serverId) ?? null) : null;
+  return { choice, safety, target, release };
+}
+
+function describeRanked(choice: Choice): string {
+  return choice.ranked
+    .map(({ host, load, recent, cost }) => {
+      const used = `${load.load1} load on ${load.cpus} CPUs, ${Math.round(load.memAvailableMb / 1024)} GB free`;
+      const extra = recent > 0 ? `, ${recent} recent placement(s)` : "";
+      return `${hostName(host)}: cost ${cost.toFixed(2)} (${used}${extra})`;
+    })
+    .join("; ");
+}
+
+const MODE_NOTE =
+  "Set settings.modeId: without it an agent of another provider may stop on an approval nobody sees. " +
+  "Running unattended needs at least mode 'auto' for Claude and 'full-access' for Codex; " +
+  "do not give it more permission than the user has given you.";
+
+function createAgentStep(serverId: string | null, workspaceId: string | null): string {
+  const call = {
+    ...(serverId === null ? {} : { serverId }),
+    ...(workspaceId === null ? {} : { workspaceId }),
+    provider: "<provider/model>",
+    title: "<short title>",
+    initialPrompt: "<the whole task; the agent does not see this conversation>",
+    settings: { modeId: "<mode>" },
+  };
+  return `Next step: call Paseo's create_agent with ${JSON.stringify(call)}. ${MODE_NOTE}`;
+}
+
+function failureText(placement: Extract<PrepareResult, { ok: false }>): string {
+  const steps = placement.steps
+    .map((s) => `${s.step} ${s.ok ? "ok" : `failed (${s.error})`} in ${s.ms} ms`)
+    .join("; ");
+  const { archived, failed } = placement.cleanup;
+  const removed = archived.map((r) => `${r.kind} ${r.id}`).join(", ");
+  const left = failed.map((r) => `${r.kind} ${r.id} on server ${r.serverId}: ${r.error}`).join("; ");
+  return [
+    `Preparing the workspace failed: ${placement.error}.`,
+    `Steps: ${steps}.`,
+    removed ? `Archived: ${removed}.` : "",
+    left ? `COULD NOT ARCHIVE, tell the user: ${left}.` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** Never throws: every failure is a result with ok false, and nothing falls back to the local host. */
+export async function pickHost(
+  deps: PickDeps & Pick<Deps, "paseo">,
+  input: PickInput,
+  caller: Caller,
+  signal: AbortSignal,
+): Promise<PickResult> {
+  const { clock } = deps;
+  const started = clock.now();
+  const steps: StepReport[] = [];
+  const { dryRun } = input;
+  let chosenAt: number | null = null;
+  let release = () => {};
+
+  const finish = (
+    ok: boolean,
+    message: string,
+    choice: Choice | null = null,
+    placement: PrepareResult | null = null,
+    target: PickResult["target"] = null,
+  ): PickResult => {
+    const now = clock.now();
+    const ms = { choice: (chosenAt ?? now) - started, total: now - started };
+    const chosen = choice?.chosen?.host;
+    deps.log?.(
+      `pick_host ok=${ok} dryRun=${dryRun} chosen=${chosen ? (chosen.isLocal ? "local" : chosen.label) : "none"} ` +
+        `choiceMs=${ms.choice} totalMs=${ms.total} ` +
+        [...steps, ...(placement?.steps ?? [])].map((s) => `[${s.step} ${s.ok ? "ok" : "failed"} ${s.ms}ms]`).join(""),
+    );
+    return { ok, dryRun, message, choice, placement, target, steps, ms };
+  };
+
+  try {
+    signal.throwIfAborted();
+    const settings = await timed(deps, steps, "settings", () => deps.settings.read());
+    if (settings.status !== "ready") {
+      return finish(false, `Nothing was started: the host balancer settings are invalid: ${settings.error}`);
+    }
+
+    const query = { cwd: caller.cwd, needs: input.needs, record: !dryRun };
+    const decision = await decideHost(deps, query, settings.values, signal, steps);
+    release = decision.release;
+    chosenAt = clock.now();
+    const { choice, safety, target } = decision;
+    if (!choice.chosen) return finish(false, choice.reason, choice);
+
+    const { host } = choice.chosen;
+    const costs = `Costs, lowest wins: ${describeRanked(choice)}.`;
+    if (dryRun) {
+      const message = [`Dry run: would pick ${hostName(host)}. Nothing was prepared.`, choice.reason, costs];
+      return finish(true, message.join("\n"), choice);
+    }
+
+    if (host.isLocal) {
+      const message = [
+        `Picked the local host.`,
+        choice.reason,
+        costs,
+        `serverId: ${host.serverId}`,
+        `workspaceId: ${caller.workspaceId ?? "(none)"}`,
+        createAgentStep(null, caller.workspaceId),
+        "The agent will work in your own checkout: give it files or a task that will not collide with yours.",
+      ];
+      const picked = { serverId: host.serverId, workspaceId: caller.workspaceId };
+      return finish(true, message.join("\n"), choice, null, picked);
+    }
+
+    // A remote host is only ever a target when the safety check passed.
+    if (!target || !safety.ok) throw new Error("the chosen host has no mapped path or pushed commit");
+    signal.throwIfAborted();
+    const placement = await prepareRemote(
+      { ...deps, paseo: deps.paseo },
+      {
+        target,
+        repo: safety.repo,
+        fetchFirst: true,
+        ...(input.title === undefined ? {} : { title: input.title }),
+      },
+      signal,
+    );
+    if (!placement.ok) {
+      release();
+      const message = [
+        `Nothing was started. ${hostName(host)} was picked, and there is no fallback to another host.`,
+        choice.reason,
+        failureText(placement),
+      ];
+      return finish(false, message.join("\n"), choice, placement);
+    }
+
+    const message = [
+      `Picked ${hostName(host)} and prepared a workspace on it.`,
+      choice.reason,
+      costs,
+      `serverId: ${placement.serverId}`,
+      `workspaceId: ${placement.workspaceId}`,
+      createAgentStep(placement.serverId, placement.workspaceId),
+      `The workspace is a new git worktree at commit ${placement.head}, on a new branch with no upstream: ` +
+        "tell the agent to push its work to a branch if you need it back.",
+      "The workspace stays until it is archived. Your Paseo tools cannot archive a workspace on another " +
+        "host, so ask the user to archive it in the app when the work is done.",
+    ];
+    const picked = { serverId: placement.serverId, workspaceId: placement.workspaceId };
+    return finish(true, message.join("\n"), choice, placement, picked);
+  } catch (error) {
+    release();
+    const why = signal.aborted ? "the call was cancelled" : errorText(error);
+    return finish(false, `Nothing was started: ${why}.`);
+  }
+}
+
+/** The tool Paseo attaches to agent sessions. */
+export function createPickHostTool(deps: PickDeps) {
+  return defineAgentTool({
+    name: TOOL_NAME,
+    title: "Pick a host for a new agent",
+    description: DESCRIPTION,
+    input: inputSchema,
+    async execute(input, { agent, paseo, signal }) {
+      // Parsed again so that the defaults and the refusal of unknown keys do not depend on the host.
+      const parsed = inputSchema.safeParse(input);
+      if (!parsed.success) {
+        return { text: `Nothing was started: invalid input: ${parsed.error.message}`, isError: true };
+      }
+      const caller = { cwd: agent.cwd, workspaceId: agent.workspaceId };
+      const result = await pickHost({ ...deps, paseo }, parsed.data, caller, signal);
+      return { text: result.message, structuredContent: result, isError: !result.ok };
+    },
+  });
+}

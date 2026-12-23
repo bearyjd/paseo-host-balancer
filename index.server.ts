@@ -1,7 +1,25 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { ensureProbeWorkspace, runRemoteCommand } from "./server/load.ts";
+import { createPickHostTool } from "./server/pick-host.ts";
+import { createRecentPlacements } from "./server/recent.ts";
+import { runCommand, systemClock } from "./server/system.ts";
+import { createSettingsDefinition } from "./shared/settings.ts";
 
-// The scaffold registers nothing: the spawn_balanced tool and the settings are wired in once the
-// modules under server/ are implemented.
-export default function contribute(_server: PluginServerContext) {
+export default function contribute(server: PluginServerContext) {
+  const settings = server.registerSettings(createSettingsDefinition());
+  // One for the life of the plugin, so that every agent's calls count the same placements.
+  const tool = createPickHostTool({
+    settings,
+    recent: createRecentPlacements(systemClock),
+    clock: systemClock,
+    run: runCommand,
+    remote: runRemoteCommand,
+    probeWorkspace: ensureProbeWorkspace,
+    log: (line) => console.log(line),
+  });
+  server.addHook("agent.open.before", async ({ request }) => {
+    if (request.purpose !== "interactive") return;
+    return { ...request, tools: [...request.tools, tool] };
+  });
   return () => {};
 }
