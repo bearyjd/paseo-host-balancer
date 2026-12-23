@@ -18,7 +18,7 @@ It does **not** start the agent. It returns `serverId` and `workspaceId`, and th
 | `dryRun` | Say which host would be picked. Creates no worktree. |
 | `title` | Title of the workspace made on a remote host. |
 
-A remote host is only picked when the working tree has no changes and no untracked files and HEAD is the tip of its pushed branch, checked with `git ls-remote`. The remote host runs `git fetch origin` in its mapped checkout, then makes a new worktree at that commit on a new `hb-...` branch. The tool never uses the existing checkout as the workspace.
+A remote host is only picked when the working tree has no changes and no untracked files and HEAD is the tip of its pushed branch, checked with `git ls-remote`. The remote host fetches every branch of `origin` in its mapped checkout, then makes a new worktree at that commit on a new `hb-...` branch. The tool never uses the existing checkout as the workspace.
 
 The workspace stays until you archive it. Paseo's agent tools cannot archive a workspace on another host, so do that in the app. Archiving leaves the `hb-...` branch in the mapped checkout.
 

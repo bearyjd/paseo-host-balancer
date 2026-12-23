@@ -58,7 +58,8 @@ const FETCH_SCRIPT = [
   'if [ -z "$GIT_SSH_COMMAND$GIT_SSH" ] && ! git config --get core.sshCommand >/dev/null; then',
   "  export GIT_SSH_COMMAND='ssh -oBatchMode=yes'",
   "fi",
-  "GIT_TERMINAL_PROMPT=0 git fetch --quiet origin",
+  // Every branch: a single-branch clone would otherwise never get the caller's commit.
+  "GIT_TERMINAL_PROMPT=0 git fetch --quiet origin '+refs/heads/*:refs/remotes/origin/*'",
 ].join("\n");
 const VERIFY_SCRIPT = "git rev-parse HEAD";
 

@@ -181,6 +181,28 @@ function failed(result: { ok: boolean }): PlacementFailure {
   return result as PlacementFailure;
 }
 
+test("the fixed fetch brings a branch that a single-branch clone does not track", async () => {
+  const h = run();
+  await h.result;
+  const root = mkdtempSync(join(tmpdir(), "hb-fetch-"));
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, encoding: "utf8" }).trim();
+  try {
+    git(root, "init", "-q", "-b", "main", "origin");
+    const origin = join(root, "origin");
+    git(origin, "commit", "-q", "--allow-empty", "-m", "one");
+    git(root, "clone", "-q", "--single-branch", `file://${origin}`, "clone");
+    git(origin, "checkout", "-q", "-b", "topic");
+    git(origin, "commit", "-q", "--allow-empty", "-m", "two");
+    const head = git(origin, "rev-parse", "HEAD");
+
+    execFileSync("/bin/sh", ["-c", h.commands[0]!.command.script], { cwd: join(root, "clone") });
+    assert.equal(git(join(root, "clone"), "cat-file", "-t", head), "commit");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a remote placement: fetch, worktree from the commit, HEAD check, then the agent", async () => {
   const h = run({}, { parent: { serverId: "srv-local", agentId: "caller" } });
   const result = await h.result;
