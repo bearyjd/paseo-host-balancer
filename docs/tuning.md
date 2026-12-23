@@ -53,9 +53,9 @@ From the plugin's own log during the acceptance tests:
 
 | Measure | n | Median | Max |
 | --- | --- | --- | --- |
-| Choice, both hosts answering | 19 | 0.38 s | 0.54 s |
-| Whole call that prepared a remote workspace | 7 | 1.01 s | 1.14 s |
+| Choice, both hosts answering | 35 | 0.39 s | 0.71 s |
+| Whole call that prepared a remote workspace | 12 | 1.02 s | 1.61 s |
 
-The target of a choice under 1 s is met. The slowest parts are the two git round trips that the safety rules require: asking the remote for the branch tip during the choice (median 0.20 s) and fetching on the remote host before creating the worktree (median 0.29 s). Neither was cut.
+The target of a choice under 1 s is met. The slowest parts are the two git round trips that the safety rules require: asking the remote for the branch tip during the choice (median 0.20 s) and fetching on the remote host before creating the worktree (median 0.28 s). Neither was cut.
 
 With one registered host that accepted no traffic, the choice took 5.3 s, which is the 5 s probe deadline plus the rest of the choice.
