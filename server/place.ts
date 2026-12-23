@@ -520,7 +520,8 @@ export async function archiveCreated(
       const result = await bounded(clock, work, CLEANUP_TIMEOUT_MS);
       if (result.error || !result.archivedAt) {
         const why = [result.error, ...(result.warnings ?? []).map((warning) => warning.message)];
-        throw new Error(why.filter(Boolean).join("; ") || "the host did not archive it");
+        // The host's error is usually the first warning again.
+        throw new Error([...new Set(why.filter(Boolean))].join("; ") || "the host did not archive it");
       }
       report.archived.push(resource);
     } catch (error) {
@@ -556,7 +557,8 @@ export type ReleaseResult = { ok: true; steps: StepReport[] } | PlacementFailure
 /**
  * Archives one worktree workspace that was prepared for this caller, with the agents in it.
  * Anything else, such as the probe workspace or a workspace of the user's, is refused. Never
- * forced: the host refuses when an agent is still running there or work would be lost.
+ * forced: the host refuses when an agent is still running there or a file is not committed.
+ * Commits that were not pushed stay on the worktree's branch in the mapped checkout.
  */
 export async function releaseRemote(
   deps: PlaceDeps,

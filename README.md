@@ -24,7 +24,7 @@ A remote host is only picked when the working tree has no changes and no untrack
 
 Paseo's `archive_workspace` works only on the local host, so the plugin adds `release_host`. The calling agent passes it the `serverId` and `workspaceId` from `pick_host` once the new agent is done, and it archives that workspace and the agents in it.
 
-It only archives a worktree that `pick_host` prepared for that same agent, and it never forces: if an agent is still running there or work would be lost, nothing changes and the reason is returned. Archiving leaves the `hb-...` branch in the mapped checkout.
+It only archives a worktree that `pick_host` prepared for that same agent, and it never forces: if an agent is still running there or a file is not committed, nothing changes and the reason is returned. Commits that were not pushed do not block it. They stay on the `hb-...` branch in the mapped checkout on that host, which archiving leaves behind.
 
 Reading a remote host's load needs one background workspace there, titled `host-balancer probe`. It is created on first use and reused.
 

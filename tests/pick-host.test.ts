@@ -471,6 +471,7 @@ test("release_host archives the workspace pick_host prepared for this caller", a
 
   const released = await h.release(target);
   assert.equal(released.output.isError, undefined, released.text);
+  assert.equal(released.output.structuredContent, undefined);
   assert.deepEqual(h.worktreesLeft(), []);
   assert.equal(h.workspaces.size, 1, "the probe workspace stays");
   assert.equal(h.clients.opened, h.clients.disposed);
@@ -514,7 +515,7 @@ test("release_host reports a refused archive and does not force it", async () =>
   const target = (await h.call()).result.target!;
   const { output, text } = await h.release(target);
   assert.equal(output.isError, true);
-  assert.match(text, /still running/);
+  assert.equal(text, "Nothing was archived: 1 agent is still running and will be stopped.");
   assert.deepEqual(h.worktreesLeft(), [target.workspaceId]);
   assert.equal(h.clients.opened, h.clients.disposed);
 });

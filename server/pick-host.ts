@@ -46,7 +46,8 @@ const RELEASE_DESCRIPTION = [
   "Call this once you have the result of the agent you started there.",
   "Paseo's archive_workspace works only on this host, so use this for a workspace on another one.",
   "It refuses any workspace pick_host did not prepare for you. It never forces: if an agent is still running",
-  "there or work would be lost, nothing is changed and it says why.",
+  "there or a file is not committed, nothing is changed and it says why.",
+  "Commits that were not pushed stay only on that host, so have the agent push what you need first.",
 ].join(" ");
 
 const releaseSchema = z.strictObject({
@@ -376,8 +377,9 @@ export function createReleaseHostTool(deps: PickDeps) {
         signal.throwIfAborted();
         const result = await releaseRemote({ ...deps, paseo }, { serverId, workspaceId, callerId: agent.id }, signal);
         deps.log?.(`release_host ok=${result.ok}`);
-        if (!result.ok) return refuse(`${result.error}.`);
-        return { text: `Archived workspace ${workspaceId} and the agents in it.`, structuredContent: result };
+        if (!result.ok) return refuse(`${result.error.replace(/\.+$/, "")}.`);
+        // No structuredContent: an agent may be shown that in place of the text.
+        return { text: `Archived workspace ${workspaceId} and the agents in it.` };
       } catch (error) {
         return refuse(signal.aborted ? "the call was cancelled." : `${errorText(error)}.`);
       }
