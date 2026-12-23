@@ -305,6 +305,8 @@ export interface PrepareInput {
   title?: string;
   /** Run the fixed `git fetch origin` in the mapped checkout before creating the worktree. */
   fetchFirst: boolean;
+  /** The calling agent. Recorded on the workspace, so that only this agent may release it. */
+  preparedFor?: string;
 }
 
 export interface RemotePlacementInput extends PrepareInput {

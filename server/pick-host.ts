@@ -22,11 +22,12 @@ import type {
 import type { createSettingsSchema } from "../shared/settings.ts";
 import { checkGitSafety } from "./git-safety.ts";
 import { readLocalLoad, readRemoteLoad } from "./load.ts";
-import { prepareRemote } from "./place.ts";
+import { prepareRemote, releaseRemote } from "./place.ts";
 import { localExclusion, selectRemoteTargets } from "./project-map.ts";
 import { chooseHost } from "./score.ts";
 
 export const TOOL_NAME = "pick_host";
+export const RELEASE_TOOL_NAME = "release_host";
 
 const DESCRIPTION = [
   "Choose which host (computer) a new agent should run on, by current load, and prepare a workspace there.",
@@ -37,7 +38,21 @@ const DESCRIPTION = [
   "It does not start the agent: it returns serverId and workspaceId to pass to Paseo's create_agent.",
   "A remote host can be picked only when your working tree is clean and HEAD is pushed.",
   "Set dryRun to see which host would be picked without preparing anything.",
+  "When the agent you started on a remote host is done, call release_host.",
 ].join(" ");
+
+const RELEASE_DESCRIPTION = [
+  "Clean up after pick_host: archive the workspace it prepared for you on a remote host, with the finished agent in it.",
+  "Call this once you have the result of the agent you started there.",
+  "Paseo's archive_workspace works only on this host, so use this for a workspace on another one.",
+  "It refuses any workspace pick_host did not prepare for you. It never forces: if an agent is still running",
+  "there or work would be lost, nothing is changed and it says why.",
+].join(" ");
+
+const releaseSchema = z.strictObject({
+  serverId: z.string().min(1).max(200).describe("serverId that pick_host returned."),
+  workspaceId: z.string().min(1).max(200).describe("workspaceId that pick_host returned."),
+});
 
 const inputSchema = z.strictObject({
   needs: z
@@ -62,6 +77,7 @@ export interface PickDeps extends Omit<PlaceDeps, "paseo"> {
 
 /** The calling agent, as the daemon describes it. Nothing here is tool input. */
 export interface Caller {
+  id: string;
   cwd: string;
   workspaceId: string | null;
 }
@@ -280,6 +296,7 @@ export async function pickHost(
         target,
         repo: safety.repo,
         fetchFirst: true,
+        preparedFor: caller.id,
         ...(input.title === undefined ? {} : { title: input.title }),
       },
       signal,
@@ -303,8 +320,8 @@ export async function pickHost(
       createAgentStep(placement.serverId, placement.workspaceId),
       `The workspace is a new git worktree at commit ${placement.head}, on a new branch with no upstream: ` +
         "tell the agent to push its work to a branch if you need it back.",
-      "The workspace stays until it is archived. Your Paseo tools cannot archive a workspace on another " +
-        "host, so ask the user to archive it in the app when the work is done.",
+      "The workspace stays until it is archived. When the agent is done and you have its result, call " +
+        `release_host with ${JSON.stringify({ serverId: placement.serverId, workspaceId: placement.workspaceId })}.`,
     ];
     const picked = { serverId: placement.serverId, workspaceId: placement.workspaceId };
     return finish(true, message.join("\n"), choice, placement, picked);
@@ -328,9 +345,42 @@ export function createPickHostTool(deps: PickDeps) {
       if (!parsed.success) {
         return { text: `Nothing was started: invalid input: ${parsed.error.message}`, isError: true };
       }
-      const caller = { cwd: agent.cwd, workspaceId: agent.workspaceId };
+      const caller = { id: agent.id, cwd: agent.cwd, workspaceId: agent.workspaceId };
       const result = await pickHost({ ...deps, paseo }, parsed.data, caller, signal);
       return { text: result.message, structuredContent: result, isError: !result.ok };
+    },
+  });
+}
+
+/** The tool that archives what pick_host prepared on a remote host. */
+export function createReleaseHostTool(deps: PickDeps) {
+  return defineAgentTool({
+    name: RELEASE_TOOL_NAME,
+    title: "Release a prepared host workspace",
+    description: RELEASE_DESCRIPTION,
+    input: releaseSchema,
+    async execute(input, { agent, paseo, signal }) {
+      const refuse = (why: string) => ({ text: `Nothing was archived: ${why}`, isError: true });
+      const parsed = releaseSchema.safeParse(input);
+      if (!parsed.success) return refuse(`invalid input: ${parsed.error.message}`);
+      const { serverId, workspaceId } = parsed.data;
+      try {
+        signal.throwIfAborted();
+        const directory = await paseo.hosts.list();
+        if (serverId === directory.self.serverId) {
+          return refuse("pick_host prepares no workspace on the local host.");
+        }
+        if (!directory.hosts.some((host) => host.serverId === serverId)) {
+          return refuse("no connected host has that serverId.");
+        }
+        signal.throwIfAborted();
+        const result = await releaseRemote({ ...deps, paseo }, { serverId, workspaceId, callerId: agent.id }, signal);
+        deps.log?.(`release_host ok=${result.ok}`);
+        if (!result.ok) return refuse(`${result.error}.`);
+        return { text: `Archived workspace ${workspaceId} and the agents in it.`, structuredContent: result };
+      } catch (error) {
+        return refuse(signal.aborted ? "the call was cancelled." : `${errorText(error)}.`);
+      }
     },
   });
 }

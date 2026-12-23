@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ensureProbeWorkspace, runRemoteCommand } from "../server/load.ts";
-import { createPickHostTool, type PickDeps, type PickResult } from "../server/pick-host.ts";
+import { createPickHostTool, createReleaseHostTool, type PickDeps, type PickResult } from "../server/pick-host.ts";
 import { createRecentPlacements } from "../server/recent.ts";
 import { systemClock } from "../server/system.ts";
 import { createSettingsSchema } from "../shared/settings.ts";
@@ -37,6 +37,8 @@ interface Options {
   status?: string;
   detached?: boolean;
   unpushed?: boolean;
+  /** The host refuses to archive, with this warning. */
+  blocked?: string;
   /** Commit the new worktree reports. */
   worktreeHead?: string;
   invalidSettings?: boolean;
@@ -74,12 +76,16 @@ function harness(options: Options = {}) {
         created.push({ kind, late: controller.signal.aborted, source: request.source });
         const id = request.workspaceId ?? `probe-${serverId}`;
         const directory = request.source.worktreeSlug ?? "probe";
-        workspaces.set(id, { id, title: request.title, workspaceDirectory: `/trees/${directory}` });
+        workspaces.set(id, { id, title: request.title, workspaceDirectory: `/trees/${directory}`, metadata: request.metadata });
         await at(kind);
         return { id };
       },
-      archive: async (id: string) => {
+      archive: async (id: string, ...rest: unknown[]) => {
         await at(`archive`);
+        assert.deepEqual(rest, [], "an archive is never forced");
+        if (options.blocked) {
+          return { archivedAt: null, error: options.blocked, warnings: [{ message: options.blocked }] };
+        }
         workspaces.delete(id);
         return { archivedAt: "now", error: null };
       },
@@ -181,9 +187,20 @@ function harness(options: Options = {}) {
     return { output, result: output.structuredContent as PickResult, text: output.text! };
   };
 
+  const releaseTool = createReleaseHostTool(deps);
+  const release = async (input: object, agentId = "caller") => {
+    const output = await releaseTool.execute(input, {
+      agent: { id: agentId, cwd: "/home/me/repo", workspaceId: "wks_caller" } as never,
+      paseo,
+      notifications: {} as never,
+      signal: controller.signal,
+    });
+    return { output, text: output.text! };
+  };
+
   const made = (kind: string) => created.filter((item) => item.kind === kind);
   const worktreesLeft = () => [...workspaces.keys()].filter((id) => !id.startsWith("probe-"));
-  return { call, controller, log, lines, clients, created, made, workspaces, worktreesLeft, deps };
+  return { call, release, controller, log, lines, clients, created, made, workspaces, worktreesLeft, deps };
 }
 
 /** A remote host that is clearly cheaper than the local one. */
@@ -444,4 +461,77 @@ test("one deadline covers a whole probe, and a silent host is skipped by name", 
   assert.equal(second.result.target!.serverId, "srv-local");
   assert.match(second.text, /Skipped tower \(no load reading: no reading within 0.4 s/);
   assert.equal(silent.clients.opened, silent.clients.disposed);
+});
+
+test("release_host archives the workspace pick_host prepared for this caller", async () => {
+  const h = harness(busyLocal);
+  const { result, text } = await h.call();
+  const target = result.target!;
+  assert.ok(text.includes(`release_host with ${JSON.stringify(target)}`), text);
+
+  const released = await h.release(target);
+  assert.equal(released.output.isError, undefined, released.text);
+  assert.deepEqual(h.worktreesLeft(), []);
+  assert.equal(h.workspaces.size, 1, "the probe workspace stays");
+  assert.equal(h.clients.opened, h.clients.disposed);
+});
+
+test("release_host refuses anything it did not prepare for this caller", async () => {
+  const h = harness(busyLocal);
+  const target = (await h.call()).result.target!;
+  const mine = target.workspaceId!;
+  // A workspace of the user's on the remote host, and one that only copies the marker.
+  h.workspaces.set("wks_user", { id: "wks_user", workspaceDirectory: "/home/me/project" });
+  h.workspaces.set("wks_marked", {
+    id: "wks_marked",
+    workspaceDirectory: "/home/me/project",
+    metadata: { "host-balancer.preparedFor": "caller" },
+  });
+  const cases: [object, string, RegExp][] = [
+    [target, "another-agent", /did not prepare that workspace for you/],
+    [{ ...target, workspaceId: "probe-srv-remote" }, "caller", /did not prepare that workspace/],
+    [{ ...target, workspaceId: "wks_user" }, "caller", /did not prepare that workspace/],
+    [{ ...target, workspaceId: "wks_marked" }, "caller", /did not prepare that workspace/],
+    [{ ...target, workspaceId: "wks_none" }, "caller", /no active workspace/],
+    [{ serverId: "srv-local", workspaceId: mine }, "caller", /no workspace on the local host/],
+    [{ serverId: "srv-unknown", workspaceId: mine }, "caller", /no connected host/],
+    [{ ...target, force: true }, "caller", /invalid input/],
+  ];
+  const before = [...h.workspaces.keys()];
+  for (const [input, agentId, why] of cases) {
+    const { output, text } = await h.release(input, agentId);
+    assert.equal(output.isError, true, text);
+    assert.match(text, why);
+    assert.match(text, /^Nothing was archived/);
+  }
+  assert.deepEqual([...h.workspaces.keys()], before);
+  assert.equal(h.log.filter((point) => point === "archive").length, 0);
+  assert.equal(h.clients.opened, h.clients.disposed);
+});
+
+test("release_host reports a refused archive and does not force it", async () => {
+  const h = harness({ ...busyLocal, blocked: "1 agent is still running and will be stopped." });
+  const target = (await h.call()).result.target!;
+  const { output, text } = await h.release(target);
+  assert.equal(output.isError, true);
+  assert.match(text, /still running/);
+  assert.deepEqual(h.worktreesLeft(), [target.workspaceId]);
+  assert.equal(h.clients.opened, h.clients.disposed);
+});
+
+test("a cancelled release archives nothing", async () => {
+  let cancel = false;
+  const h: ReturnType<typeof harness> = harness({
+    ...busyLocal,
+    at: (point) => {
+      if (cancel && point === "list") h.controller.abort();
+    },
+  });
+  const target = (await h.call()).result.target!;
+  cancel = true;
+  const { output, text } = await h.release(target);
+  assert.equal(output.isError, true);
+  assert.match(text, /cancelled/);
+  assert.deepEqual(h.worktreesLeft(), [target.workspaceId]);
+  assert.equal(h.clients.opened, h.clients.disposed);
 });

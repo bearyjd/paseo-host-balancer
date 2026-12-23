@@ -44,6 +44,11 @@ interface ArchiveResult {
   warnings?: { message: string }[];
 }
 
+/** Workspace metadata key naming the agent a worktree was prepared for. */
+export const PREPARED_KEY = "host-balancer.preparedFor";
+/** Every worktree and branch made here starts with this. */
+const WORKTREE_PREFIX = "hb-";
+
 const CONNECT_TIMEOUT_MS = 15_000;
 const FETCH_DEADLINE_MS = 60_000;
 const VERIFY_DEADLINE_MS = 15_000;
@@ -298,7 +303,7 @@ async function prepareOn(
 
   const workspace = await step(clock, ledger.steps, "worktree", async () => {
     const id = `wks_${randomBytes(8).toString("hex")}`;
-    const unique = `hb-${randomBytes(6).toString("hex")}`;
+    const unique = `${WORKTREE_PREFIX}${randomBytes(6).toString("hex")}`;
     const wanted: CreatedResource = { kind: "workspace", id, serverId };
     const handle = await creating(
       clock,
@@ -318,6 +323,7 @@ async function prepareOn(
             worktreeSlug: unique,
           },
           title: input.title ?? `host-balancer: ${repo.branch}`,
+          ...(input.preparedFor === undefined ? {} : { metadata: { [PREPARED_KEY]: input.preparedFor } }),
         }),
       () => findWorkspace(api, id, unique),
     );
@@ -522,4 +528,60 @@ export async function archiveCreated(
     }
   }
   return report;
+}
+
+async function findPrepared(api: PaseoApi, workspaceId: string) {
+  let cursor: string | undefined;
+  do {
+    const page = await api.workspaces.list({
+      filter: { includeBackground: true },
+      page: { limit: 200, ...(cursor ? { cursor } : {}) },
+    });
+    const found = page.entries.find((entry) => entry.id === workspaceId);
+    if (found) return found;
+    cursor = page.pageInfo.nextCursor ?? undefined;
+  } while (cursor);
+  return undefined;
+}
+
+export interface ReleaseInput {
+  serverId: string;
+  workspaceId: string;
+  /** The calling agent, from the daemon's context. Never from tool input. */
+  callerId: string;
+}
+
+export type ReleaseResult = { ok: true; steps: StepReport[] } | PlacementFailure;
+
+/**
+ * Archives one worktree workspace that was prepared for this caller, with the agents in it.
+ * Anything else, such as the probe workspace or a workspace of the user's, is refused. Never
+ * forced: the host refuses when an agent is still running there or work would be lost.
+ */
+export async function releaseRemote(
+  deps: PlaceDeps,
+  input: ReleaseInput,
+  signal: AbortSignal,
+): Promise<ReleaseResult> {
+  const ledger = newLedger();
+  const { serverId, workspaceId, callerId } = input;
+  const { clock } = deps;
+  return onHost(deps, serverId, ledger, signal, async (api) => {
+    await step(clock, ledger.steps, "find", async () => {
+      const found = await bounded(clock, findPrepared(api, workspaceId), CLEANUP_TIMEOUT_MS, signal);
+      if (!found) throw new Error("that host has no active workspace with this id");
+      const directory = found.workspaceDirectory?.split("/").pop() ?? "";
+      if (found.metadata?.[PREPARED_KEY] !== callerId || !directory.startsWith(WORKTREE_PREFIX)) {
+        throw new Error("pick_host did not prepare that workspace for you, so it is left alone");
+      }
+    });
+    await step(clock, ledger.steps, "archive", async () => {
+      signal.throwIfAborted();
+      const wanted: CreatedResource = { kind: "workspace", id: workspaceId, serverId };
+      const report = await archiveCreated(api, [wanted], clock);
+      const [refused] = report.failed;
+      if (refused) throw new Error(refused.error);
+    });
+    return { ok: true as const, steps: ledger.steps };
+  });
 }
