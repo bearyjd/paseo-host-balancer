@@ -23,7 +23,7 @@ import type { createSettingsSchema } from "../shared/settings.ts";
 import { checkGitSafety } from "./git-safety.ts";
 import { readLocalLoad, readRemoteLoad } from "./load.ts";
 import { prepareRemote, releaseRemote } from "./place.ts";
-import { localExclusion, selectRemoteTargets } from "./project-map.ts";
+import { localExclusion, probeTargets, selectRemoteTargets } from "./project-map.ts";
 import { chooseHost } from "./score.ts";
 
 export const TOOL_NAME = "pick_host";
@@ -99,6 +99,8 @@ export interface Decision {
   target: RemoteTarget | null;
   /** Takes the recorded placement back, when nothing was started. */
   release: () => void;
+  /** Every host that was read, including the ones `readAll` added. */
+  readings: HostReading[];
 }
 
 async function timed<T>(deps: Pick<Deps, "clock">, steps: StepReport[], step: string, work: () => Promise<T>) {
@@ -122,7 +124,9 @@ const hostName = (host: HostRef) => (host.isLocal ? "the local host" : `"${host.
  */
 export async function decideHost(
   deps: PickDeps & Pick<Deps, "paseo">,
-  query: { cwd: string; needs: readonly string[]; record: boolean },
+  // readAll also reads mapped hosts that may not take this repo now, to show their load. Their
+  // readings never reach the choice.
+  query: { cwd: string; needs: readonly string[]; record: boolean; readAll?: boolean },
   settings: BalancerSettings,
   signal: AbortSignal,
   steps: StepReport[] = [],
@@ -156,9 +160,17 @@ export async function decideHost(
     steps.push({ step, ok: reading.ok, ms: reading.ms, ...(reading.ok ? {} : { error: reading.reason }) });
     return { host, reading };
   };
-  const readings = await Promise.all([
-    ...(barred ? [] : [probe(local, null)]),
-    ...targets.map((target) => probe(target.host, target.path)),
+  const others = query.readAll
+    ? probeTargets({ projects, directory }).filter(
+        (other) => !targets.some((target) => target.host.serverId === other.host.serverId),
+      )
+    : [];
+  const [readings, unranked] = await Promise.all([
+    Promise.all([
+      ...(barred ? [] : [probe(local, null)]),
+      ...targets.map((target) => probe(target.host, target.path)),
+    ]),
+    Promise.all(others.map((other) => probe(other.host, other.path))),
   ]);
   signal.throwIfAborted();
 
@@ -174,7 +186,7 @@ export async function decideHost(
   const release = chosen && query.record ? deps.recent.record(chosen.serverId) : () => {};
   const target =
     chosen && !chosen.isLocal ? (targets.find((t) => t.host.serverId === chosen.serverId) ?? null) : null;
-  return { choice, safety, target, release };
+  return { choice, safety, target, release, readings: [...readings, ...unranked] };
 }
 
 function describeRanked(choice: Choice): string {
@@ -204,7 +216,7 @@ function createAgentStep(serverId: string | null, workspaceId: string | null): s
   return `Next step: call Paseo's create_agent with ${JSON.stringify(call)}. ${MODE_NOTE}`;
 }
 
-function failureText(placement: Extract<PrepareResult, { ok: false }>): string {
+export function failureText(placement: Extract<PrepareResult, { ok: false }>): string {
   const steps = placement.steps
     .map((s) => `${s.step} ${s.ok ? "ok" : `failed (${s.error})`} in ${s.ms} ms`)
     .join("; ");

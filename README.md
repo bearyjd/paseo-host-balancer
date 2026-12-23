@@ -2,9 +2,17 @@
 
 A [Paseo](https://paseo.sh) plugin that picks which connected host a new agent should run on, by current load, and prepares a workspace there.
 
-**Status: version 1 in progress, not released.** The agent tool works against Paseo 0.22.1. There is no app UI yet. See [the prototype results](prototype/RESULTS.md) for what was learned first.
+**Status: version 1 in progress, not released.** The agent tools and the app panel work against Paseo 0.22.1. See [the prototype results](prototype/RESULTS.md) for what was learned first.
 
 Paseo plugins run unsandboxed as the daemon user. Read the code before installing one.
+
+## The app panel
+
+In a workspace, open the Command Center and choose "Start on best host", or open a "Host balancer" tab. It shows the load of the local host and of every connected host in the project map, which one a start would use now, and why any other may not be used.
+
+Type the task, a `provider/model` and optionally a mode, then press **Start on best host**. The agent is started on the host chosen at that moment, by the same rules as `pick_host`: in this workspace's own checkout on the local host, or in a new worktree on a remote one. Nothing starts without that press. There is no calling agent here, so `release_host` does not apply: archive a remote workspace yourself when you are done.
+
+The load is read when the panel opens and when you press **Refresh**.
 
 ## The `pick_host` tool
 
