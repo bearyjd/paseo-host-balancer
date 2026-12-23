@@ -220,7 +220,7 @@ test("a remote placement: fetch, worktree from the commit, HEAD check, then the 
   const [fetch, verify] = h.commands;
   assert.equal(fetch!.workspaceId, "wks_probe");
   assert.equal(fetch!.command.cwd, PATH);
-  assert.match(fetch!.command.script, /GIT_TERMINAL_PROMPT=0 git fetch --quiet origin$/);
+  assert.match(fetch!.command.script, /GIT_TERMINAL_PROMPT=0 git fetch --quiet origin '\+refs\/heads\/\*:refs\/remotes\/origin\/\*'$/);
   assert.equal(verify!.workspaceId, result.workspaceId);
   assert.equal(verify!.command.cwd, undefined);
   assert.equal(verify!.command.script, "git rev-parse HEAD");
