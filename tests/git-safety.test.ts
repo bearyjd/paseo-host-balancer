@@ -1,0 +1,346 @@
+// Real temporary repositories. The remote is a local bare repository reached through a
+// repo-local url.insteadOf, so ls-remote is real and the URL still has a key. No network.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { checkGitSafety } from "../server/git-safety.ts";
+import { runCommand } from "../server/system.ts";
+import type { CommandOptions, CommandRunner, GitSafety } from "../shared/types.ts";
+
+// Keep the developer's own git config and environment out of the fixtures and the checks.
+for (const name of Object.keys(process.env)) if (name.startsWith("GIT_")) delete process.env[name];
+Object.assign(process.env, {
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "Test",
+  GIT_AUTHOR_EMAIL: "test@example.com",
+  GIT_COMMITTER_NAME: "Test",
+  GIT_COMMITTER_EMAIL: "test@example.com",
+});
+
+const HTTPS = "https://example.com/owner/repo.git";
+const KEY = "example.com/owner/repo";
+const roots: string[] = [];
+after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+function tempDir(): string {
+  const root = mkdtempSync(join(tmpdir(), "hb-git-"));
+  roots.push(root);
+  return root;
+}
+
+function commit(cwd: string, file: string, text: string): string {
+  writeFileSync(join(cwd, file), text);
+  git(cwd, "add", file);
+  git(cwd, "commit", "-q", "-m", `change ${file}`);
+  return git(cwd, "rev-parse", "HEAD");
+}
+
+/** A work tree on main, pushed to a bare remote that it knows by the URL `url`. */
+function fixture(url = HTTPS) {
+  const root = tempDir();
+  const bare = join(root, "remote.git");
+  const work = join(root, "work");
+  git(root, "init", "-q", "--bare", "-b", "main", bare);
+  git(root, "init", "-q", "-b", "main", work);
+  git(work, "remote", "add", "origin", url);
+  git(work, "config", `url.${bare}.insteadOf`, url);
+  const head = commit(work, "file.txt", "one\n");
+  git(work, "push", "-q", "-u", "origin", "main");
+  return { root, bare, work, head };
+}
+
+const check = (cwd: string, run: CommandRunner = runCommand) =>
+  checkGitSafety({ run }, cwd, new AbortController().signal);
+
+function codes(safety: GitSafety): string[] {
+  assert.equal(safety.ok, false, "expected a refusal");
+  return safety.ok ? [] : safety.problems.map((problem) => problem.code);
+}
+
+test("a clean, pushed branch is safe", async () => {
+  const { work, head } = fixture();
+  assert.deepEqual(await check(work), { ok: true, repo: { repoKey: KEY, branch: "main", head } });
+});
+
+test("ssh and https forms of one remote give one key", async () => {
+  for (const url of [
+    "git@example.com:owner/repo.git",
+    "ssh://git@example.com/owner/repo",
+    HTTPS,
+  ]) {
+    const safety = await check(fixture(url).work);
+    assert.equal(safety.ok && safety.repo.repoKey, KEY, url);
+  }
+});
+
+test("a branch with a slash and a dot, tracking another name, reports the remote's name", async () => {
+  const { work, head } = fixture();
+  git(work, "checkout", "-q", "-b", "feat/v1.0");
+  git(work, "push", "-q", "-u", "origin", "feat/v1.0:team/v1.0");
+  const safety = await check(work);
+  assert.deepEqual(safety, { ok: true, repo: { repoKey: KEY, branch: "team/v1.0", head } });
+});
+
+test("a dirty tree is refused: modified, staged and deleted", async () => {
+  const changes: [string, (work: string) => void][] = [
+    ["modified", (work) => writeFileSync(join(work, "file.txt"), "two\n")],
+    [
+      "staged",
+      (work) => {
+        writeFileSync(join(work, "new.txt"), "new\n");
+        git(work, "add", "new.txt");
+      },
+    ],
+    ["deleted", (work) => rmSync(join(work, "file.txt"))],
+  ];
+  for (const [name, change] of changes) {
+    const { work } = fixture();
+    change(work);
+    assert.deepEqual(codes(await check(work)), ["dirty"], name);
+  }
+});
+
+test("untracked files are refused, even when config hides them", async () => {
+  const { work } = fixture();
+  git(work, "config", "status.showUntrackedFiles", "no");
+  writeFileSync(join(work, "extra.txt"), "x\n");
+  assert.deepEqual(codes(await check(work)), ["untracked"]);
+});
+
+test("a change elsewhere in the repo is seen from a subdirectory", async () => {
+  const { work } = fixture();
+  mkdirSync(join(work, "sub"));
+  writeFileSync(join(work, "file.txt"), "two\n");
+  assert.deepEqual(codes(await check(join(work, "sub"))), ["dirty"]);
+});
+
+test("ignored files do not count", async () => {
+  const { work } = fixture();
+  writeFileSync(join(work, ".git", "info", "exclude"), "cache.bin\n");
+  writeFileSync(join(work, "cache.bin"), "x\n");
+  assert.equal((await check(work)).ok, true);
+});
+
+test("a change inside a submodule counts, even when config ignores it", async () => {
+  const { work, root } = fixture();
+  const library = join(root, "library");
+  git(root, "init", "-q", "-b", "main", library);
+  commit(library, "lib.txt", "lib\n");
+  git(work, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "lib");
+  git(work, "commit", "-q", "-m", "add submodule");
+  git(work, "push", "-q");
+  git(work, "config", "submodule.lib.ignore", "all");
+  assert.equal((await check(work)).ok, true);
+  writeFileSync(join(work, "lib", "lib.txt"), "changed\n");
+  assert.deepEqual(codes(await check(work)), ["dirty"]);
+});
+
+test("an unpushed commit is refused", async () => {
+  const { work } = fixture();
+  commit(work, "file.txt", "two\n");
+  assert.deepEqual(codes(await check(work)), ["not-pushed"]);
+});
+
+test("a detached HEAD is refused, even at the pushed commit", async () => {
+  const { work } = fixture();
+  git(work, "checkout", "-q", "--detach");
+  const safety = await check(work);
+  assert.deepEqual(codes(safety), ["detached-head"]);
+  assert.equal(!safety.ok && safety.repoKey, KEY);
+});
+
+test("a stale tracking ref is not evidence: someone else pushed", async () => {
+  const { work, bare, root, head } = fixture();
+  const other = join(root, "other");
+  git(root, "clone", "-q", bare, other);
+  commit(other, "file.txt", "theirs\n");
+  git(other, "push", "-q");
+  // The local tracking ref still says HEAD is pushed.
+  assert.equal(git(work, "rev-parse", "@{u}"), head);
+  assert.deepEqual(codes(await check(work)), ["not-pushed"]);
+  // And the check fetched nothing.
+  assert.equal(git(work, "rev-parse", "@{u}"), head);
+});
+
+test("a stale tracking ref is not evidence: the branch was deleted on the remote", async () => {
+  const { work, bare, head } = fixture();
+  git(bare, "update-ref", "-d", "refs/heads/main");
+  assert.equal(git(work, "rev-parse", "@{u}"), head);
+  assert.deepEqual(codes(await check(work)), ["not-pushed"]);
+});
+
+test("a ref that only ends like the upstream branch does not count", async () => {
+  const { work, bare, head } = fixture();
+  git(bare, "update-ref", "refs/heads/refs/heads/main", head);
+  git(bare, "update-ref", "-d", "refs/heads/main");
+  assert.deepEqual(codes(await check(work)), ["not-pushed"]);
+});
+
+test("a branch without an upstream is refused but still names the repo", async () => {
+  const { work } = fixture();
+  git(work, "checkout", "-q", "-b", "topic");
+  const safety = await check(work);
+  assert.deepEqual(codes(safety), ["no-upstream"]);
+  assert.equal(!safety.ok && safety.repoKey, KEY);
+});
+
+test("an upstream that is a local branch is no upstream", async () => {
+  const { work } = fixture();
+  git(work, "checkout", "-q", "-b", "topic", "--track", "main");
+  assert.deepEqual(codes(await check(work)), ["no-upstream"]);
+});
+
+test("an upstream remote with no host is unsupported", async () => {
+  const { work, bare } = fixture();
+  git(work, "config", "remote.origin.url", bare);
+  const safety = await check(work);
+  assert.deepEqual(codes(safety), ["unsupported-remote"]);
+  assert.equal(!safety.ok && safety.repoKey, null);
+});
+
+test("with two URLs, the one git fetches from names the repo", async () => {
+  const { work } = fixture();
+  git(work, "config", "--add", "remote.origin.url", "https://example.org/other/mirror.git");
+  const safety = await check(work);
+  assert.equal(safety.ok && safety.repo.repoKey, KEY);
+});
+
+test("an unreachable remote is refused without repeating its credentials", async () => {
+  const url = "https://someone:s3cret@example.com/owner/repo.git";
+  const { work, bare } = fixture(url);
+  renameSync(bare, `${bare}.gone`);
+  const safety = await check(work);
+  assert.deepEqual(codes(safety), ["remote-unreachable"]);
+  assert.doesNotMatch(JSON.stringify(safety), /s3cret|someone/);
+});
+
+test("credentials never leave a safe result either", async () => {
+  const safety = await check(fixture("https://someone:s3cret@example.com/owner/repo.git").work);
+  assert.equal(safety.ok, true);
+  assert.doesNotMatch(JSON.stringify(safety), /s3cret|someone/);
+});
+
+test("every problem is reported", async () => {
+  const { work } = fixture();
+  commit(work, "file.txt", "two\n");
+  writeFileSync(join(work, "file.txt"), "three\n");
+  writeFileSync(join(work, "extra.txt"), "x\n");
+  assert.deepEqual(codes(await check(work)), ["dirty", "untracked", "not-pushed"]);
+});
+
+test("outside a repository, and before the first commit", async () => {
+  assert.deepEqual(codes(await check(tempDir())), ["not-a-repository"]);
+  const root = tempDir();
+  git(root, "init", "-q", "-b", "main", ".");
+  assert.deepEqual(codes(await check(root)), ["not-pushed", "no-upstream"]);
+});
+
+test("an upstream that is not a branch is no upstream", async () => {
+  const { work } = fixture();
+  git(work, "push", "-q", "origin", "HEAD:refs/tags/v1");
+  git(work, "config", "branch.main.merge", "refs/tags/v1");
+  assert.deepEqual(codes(await check(work)), ["no-upstream"]);
+});
+
+test("a remote name that looks like an option is still a name", async () => {
+  const { work } = fixture();
+  git(work, "config", "remote.-q.url", HTTPS);
+  git(work, "config", "remote.-q.fetch", "+refs/heads/*:refs/remotes/q/*");
+  git(work, "config", "branch.main.remote", "-q");
+  assert.equal((await check(work)).ok, true);
+});
+
+test("the check writes nothing to the index", async () => {
+  const { work } = fixture();
+  // A new timestamp makes a plain `git status` rewrite the index.
+  utimesSync(join(work, "file.txt"), new Date(0), new Date(0));
+  const index = join(work, ".git", "index");
+  const before = readFileSync(index);
+  assert.equal((await check(work)).ok, true);
+  assert.deepEqual(readFileSync(index), before);
+});
+
+test("core.fsmonitor from the repository is not run", async () => {
+  const { work, root } = fixture();
+  const marker = join(root, "ran");
+  const hook = join(root, "hook.sh");
+  writeFileSync(hook, `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+  git(work, "config", "core.fsmonitor", hook);
+  await check(work);
+  assert.equal(existsSync(marker), false);
+});
+
+test("git runs without a shell, prompts or unbounded waits", async () => {
+  const { work } = fixture();
+  const calls: { command: string; args: readonly string[]; options?: CommandOptions }[] = [];
+  const spy: CommandRunner = (command, args, options) => {
+    calls.push({ command, args, options });
+    return runCommand(command, args, options);
+  };
+  assert.equal((await check(work, spy)).ok, true);
+  for (const { command, options } of calls) {
+    assert.equal(command, "git");
+    assert.equal(options?.env?.GIT_TERMINAL_PROMPT, "0");
+    assert.equal(options?.env?.GIT_ASKPASS, "");
+    assert.equal(options?.env?.SSH_ASKPASS_REQUIRE, "never");
+    assert.equal(options?.env?.GCM_INTERACTIVE, "never");
+    assert.ok((options?.timeoutMs ?? 0) > 0);
+    assert.ok(options?.signal);
+  }
+  const listing = () => calls.find((call) => call.args.includes("ls-remote"))!;
+  assert.equal(listing().options?.env?.GIT_SSH_COMMAND, "ssh -oBatchMode=yes");
+
+  // So is one from the daemon's environment.
+  process.env.GIT_SSH_COMMAND = "ssh -F /dev/null";
+  calls.length = 0;
+  await check(work, spy);
+  delete process.env.GIT_SSH_COMMAND;
+  assert.equal(listing().options?.env?.GIT_SSH_COMMAND, undefined);
+
+  // A configured ssh command is the user's choice.
+  git(work, "config", "core.sshCommand", "ssh -i /dev/null");
+  calls.length = 0;
+  await check(work, spy);
+  assert.equal(listing().options?.env?.GIT_SSH_COMMAND, undefined);
+});
+
+test("a check that cannot run is a refusal, not a pass", async () => {
+  const { work } = fixture();
+  for (const [subcommand, code] of [
+    ["status", "dirty"],
+    ["ls-remote", "remote-unreachable"],
+  ] as const) {
+    const run: CommandRunner = (command, args, options) =>
+      args.includes(subcommand)
+        ? Promise.reject(new Error("git timed out or was killed"))
+        : runCommand(command, args, options);
+    assert.deepEqual(codes(await check(work, run)), [code], subcommand);
+  }
+});
+
+test("cancel rejects with the signal's reason", async () => {
+  const { work } = fixture();
+  const controller = new AbortController();
+  const run: CommandRunner = async (command, args, options) => {
+    if (args.includes("ls-remote")) controller.abort(new Error("stop"));
+    return runCommand(command, args, options);
+  };
+  await assert.rejects(checkGitSafety({ run }, work, controller.signal), /stop/);
+});

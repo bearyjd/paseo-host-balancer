@@ -1,6 +1,18 @@
 // Whether the caller's work can be reproduced on another host. Owned by builder "place".
 // Tests: tests/git-safety.test.ts, against real temporary repositories.
-import type { Deps, GitSafety } from "../shared/types.ts";
+import type { CommandResult, Deps, GitProblem, GitProblemCode, GitSafety } from "../shared/types.ts";
+import { normalizeRemoteUrl } from "./project-map.ts";
+
+const LOCAL_TIMEOUT_MS = 15_000;
+const REMOTE_TIMEOUT_MS = 20_000;
+
+/** git must fail rather than ask for anything, on a terminal or in a window. */
+const NO_PROMPT = {
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_ASKPASS: "",
+  SSH_ASKPASS_REQUIRE: "never",
+  GCM_INTERACTIVE: "never",
+};
 
 /**
  * cwd is the calling agent's directory as the daemon reports it, never tool input. ok only when
@@ -12,15 +24,130 @@ import type { Deps, GitSafety } from "../shared/types.ts";
  * including inside git's error text; only the repoKey leaves this function. Rejects only on
  * cancel.
  *
- * repoKey comes from the URL as configured (`git config --get remote.<name>.url`), not from
- * `git remote get-url`, which applies insteadOf rewrites. A URL with no key is
- * "unsupported-remote". A test can therefore configure https://example.com/owner/repo.git and
- * add a repo-local url.<bare path>.insteadOf: a real ls-remote and a valid key, with no network.
+ * repoKey comes from the URL as configured (`git config`), not from `git remote get-url`, which
+ * applies insteadOf rewrites. A URL with no key is "unsupported-remote".
  */
 export async function checkGitSafety(
   deps: Pick<Deps, "run">,
   cwd: string,
   signal: AbortSignal,
 ): Promise<GitSafety> {
-  throw new Error("not implemented");
+  const problems: GitProblem[] = [];
+  const problem = (code: GitProblemCode, message: string) => void problems.push({ code, message });
+  let repoKey: string | null = null;
+  const unsafe = (): GitSafety => ({ ok: false, repoKey, problems });
+
+  /** Null when git did not finish: it could not start, timed out or printed too much. */
+  async function git(
+    args: string[],
+    timeoutMs = LOCAL_TIMEOUT_MS,
+    env: Record<string, string> = {},
+  ): Promise<CommandResult | null> {
+    signal.throwIfAborted();
+    try {
+      // core.fsmonitor names a program that status would run.
+      return await deps.run("git", ["-c", "core.fsmonitor=false", "--no-optional-locks", ...args], {
+        cwd,
+        env: { ...NO_PROMPT, ...env },
+        signal,
+        timeoutMs,
+      });
+    } catch {
+      // The error text is dropped on purpose: it may repeat a URL.
+      signal.throwIfAborted();
+      return null;
+    }
+  }
+
+  /** The values of a config key, or [] when it is unset or unreadable. */
+  async function config(key: string): Promise<string[]> {
+    const result = await git(["config", "-z", "--get-all", key]);
+    return result?.exitCode === 0 ? result.stdout.split("\0").slice(0, -1) : [];
+  }
+
+  const inside = await git(["rev-parse", "--is-inside-work-tree"]);
+  if (inside?.exitCode !== 0 || inside.stdout.trim() !== "true") {
+    problem("not-a-repository", "the directory is not a git work tree that git can read");
+    return unsafe();
+  }
+
+  // The flags override config that would hide changes (status.showUntrackedFiles, ignore=all).
+  const status = await git([
+    "status",
+    "--porcelain",
+    "-z",
+    "--no-renames",
+    "--untracked-files=all",
+    "--ignore-submodules=none",
+  ]);
+  if (status?.exitCode !== 0) {
+    problem("dirty", "the working tree status could not be read");
+  } else {
+    const entries = status.stdout.split("\0").filter(Boolean);
+    if (entries.some((entry) => !entry.startsWith("?? "))) {
+      problem("dirty", "the working tree has uncommitted changes");
+    }
+    if (entries.some((entry) => entry.startsWith("?? "))) {
+      problem("untracked", "the working tree has untracked files");
+    }
+  }
+
+  const symbolic = await git(["symbolic-ref", "-q", "HEAD"]);
+  const ref = symbolic?.exitCode === 0 ? symbolic.stdout.trim() : "";
+  const branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null;
+  if (branch === null) problem("detached-head", "HEAD is not on a branch");
+
+  const revision = await git(["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
+  const head = revision?.exitCode === 0 ? revision.stdout.trim() : null;
+  if (head === null) problem("not-pushed", "HEAD has no commit");
+
+  const [remote] = branch === null ? [] : await config(`branch.${branch}.remote`);
+  const [merge] = branch === null ? [] : await config(`branch.${branch}.merge`);
+  const upstream =
+    remote && remote !== "." && merge?.startsWith("refs/heads/") ? { remote, merge } : null;
+  if (branch !== null && !upstream) {
+    problem("no-upstream", "the branch has no upstream branch on a remote");
+  }
+
+  // Without an upstream, origin still says which repo this is; it never makes the result ok.
+  // git fetches from the first URL of a remote.
+  const [url] = await config(`remote.${upstream?.remote ?? "origin"}.url`);
+  repoKey = url === undefined ? null : normalizeRemoteUrl(url);
+  if (!upstream) return unsafe();
+  if (repoKey === null) {
+    problem("unsupported-remote", "the upstream remote is not a URL with a host");
+    return unsafe();
+  }
+
+  // BatchMode stops ssh asking for a passphrase. A configured ssh command is left alone.
+  const sshEnv: Record<string, string> =
+    process.env.GIT_SSH_COMMAND || process.env.GIT_SSH || (await config("core.sshCommand")).length
+      ? {}
+      : { GIT_SSH_COMMAND: "ssh -oBatchMode=yes" };
+  const listed = await git(
+    ["ls-remote", "--exit-code", "--", upstream.remote, upstream.merge],
+    REMOTE_TIMEOUT_MS,
+    sshEnv,
+  );
+  // With --exit-code, 2 means the remote answered and has no such ref.
+  if (listed === null || (listed.exitCode !== 0 && listed.exitCode !== 2)) {
+    problem("remote-unreachable", "the upstream remote could not be asked for its branches");
+    return unsafe();
+  }
+  // ls-remote matches the tail of a ref name, so compare the whole name.
+  const tip = listed.stdout
+    .split("\n")
+    .map((line) => line.split("\t"))
+    .find(([, name]) => name === upstream.merge)?.[0];
+  if (tip === undefined) {
+    problem("not-pushed", "the upstream branch does not exist on the remote");
+  } else if (head !== null && tip !== head) {
+    problem("not-pushed", "HEAD is not the tip of the upstream branch on the remote");
+  }
+
+  if (problems.length > 0 || head === null) return unsafe();
+  return {
+    ok: true,
+    repo: { repoKey, branch: upstream.merge.slice("refs/heads/".length), head },
+  };
 }
