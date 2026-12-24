@@ -36,7 +36,7 @@ const projectHostSchema = z.strictObject({
 
 /**
  * The stored settings. Contract:
- * - parse({}) gives { projects: {}, tuning: DEFAULT_TUNING }, and a partial tuning is filled in
+ * - parse({}) gives { automatic: false, projects: {}, tuning: DEFAULT_TUNING }, and a partial tuning is filled in
  *   from DEFAULT_TUNING.
  * - A project path must be absolute, with no ".." segment, NUL or newline. tools defaults to [].
  * - Project keys are repo remote URLs in any form; server/project-map.ts normalises them.
@@ -46,6 +46,7 @@ const projectHostSchema = z.strictObject({
  */
 export function createSettingsSchema(): z.ZodType<BalancerSettings> {
   return z.strictObject({
+    automatic: z.boolean().default(false),
     projects: z.record(z.string(), z.record(z.string(), projectHostSchema)).default(() => ({})),
     // prefault, not default: the empty object is parsed, which fills in every field.
     tuning: tuningSchema.prefault({}),

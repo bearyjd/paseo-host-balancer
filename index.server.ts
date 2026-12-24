@@ -1,4 +1,5 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { automaticInstructions } from "./server/automatic.ts";
 import { ensureProbeWorkspace, runRemoteCommand } from "./server/load.ts";
 import { createOverviewJobs, createStartJobs } from "./server/panel.ts";
 import { createPickHostTool, createReleaseHostTool } from "./server/pick-host.ts";
@@ -28,10 +29,17 @@ export default function contribute(server: PluginServerContext) {
   };
   const tools = [createPickHostTool(deps), createReleaseHostTool(deps)];
   server.addHook("agent.turn.before", async (_, { paseo }) => void recovery.start(paseo));
-  server.addHook("agent.open.before", async ({ request }, { paseo }) => {
+  server.addHook("agent.open.before", async ({ request }, { paseo, signal }) => {
     void recovery.start(paseo);
     if (request.purpose !== "interactive") return;
-    return { ...request, tools: [...request.tools, ...tools] };
+    const instructions = await automaticInstructions(deps, request, signal);
+    return {
+      ...request,
+      tools: [...request.tools, ...tools],
+      ...(instructions === null
+        ? {}
+        : { appendSystemPrompt: [...(request.appendSystemPrompt ?? []), instructions] }),
+    };
   });
   // The app panel. Only the start request starts anything, and the panel sends it on a press.
   const jobs = createStartJobs();

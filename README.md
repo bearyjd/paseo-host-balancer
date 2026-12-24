@@ -27,6 +27,16 @@ paseo plugin install "$PWD"
 
 Ask an agent to have another agent do the work, on whichever machine is least busy. The agent calls `pick_host`, then Paseo's `create_agent`, then `release_host` when a remote agent is done. Or use the panel in the app. `dryRun` shows the choice and its reasons without preparing anything.
 
+## Automatic balancing
+
+Off by default. With `"automatic": true` in the [settings](#setup), every agent that opens in a repository of the project map gets standing instructions: call `pick_host` before starting another agent with Paseo's `create_agent`, start it where that says, and call `release_host` afterwards. You do not have to ask.
+
+- It works through the agent that starts another one, and that agent can fail to follow its instructions. Paseo has no way for a plugin to move a new agent to another host.
+- It does not cover an agent you start yourself in the app, where you choose the host, a sub-agent that a provider runs inside its own session, or an agent that is already running. Use [the app panel](#the-app-panel) for the first.
+- An agent is told to follow you when you name a host, and to stay on this machine for work that needs something only this machine has, or whose commits you do not allow it to push.
+- The instructions are given when an agent's session opens, so an open one keeps what it had until it is reopened. Settings are read each time.
+- Every rule for a remote host still applies: committed and pushed work, no scripts unless allowed, and the local host unless another is clearly less busy.
+
 ## The app panel
 
 In a workspace, open the Command Center and choose "Start on best host", or open a "Host balancer" tab. It shows the load of the local host and of every connected host in the project map, which one a start would use now, and why any other may not be used.
@@ -79,6 +89,7 @@ Reading a remote host's load needs one background workspace there, titled `host-
 {
   "version": 1,
   "values": {
+    "automatic": false,
     "projects": {
       "https://github.com/owner/repo.git": {
         "remote-label": { "path": "/absolute/path/to/the/clone", "tools": ["node"] }

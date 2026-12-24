@@ -13,7 +13,7 @@ const repo = "git@example.com:owner/repo.git";
 const withHost = (host: unknown) => ({ projects: { [repo]: { remote: host } } });
 
 test("an empty value gives the defaults from the placement rules", () => {
-  assert.deepEqual(schema.parse({}), { projects: {}, tuning: DEFAULT_TUNING });
+  assert.deepEqual(schema.parse({}), { automatic: false, projects: {}, tuning: DEFAULT_TUNING });
   assert.deepEqual(DEFAULT_TUNING, {
     memoryWeight: 0.5,
     swapWeight: 0.25,
@@ -34,7 +34,7 @@ test("one parse cannot change what the next one gets", () => {
   const first = schema.parse({});
   first.projects[repo] = {};
   first.tuning.memoryWeight = 9;
-  assert.deepEqual(schema.parse({}), { projects: {}, tuning: DEFAULT_TUNING });
+  assert.deepEqual(schema.parse({}), { automatic: false, projects: {}, tuning: DEFAULT_TUNING });
 });
 
 test("a project host keeps its path and tools, and tools default to none", () => {
@@ -84,7 +84,7 @@ test("the definition is host scoped and uses the schema", () => {
   const definition = createSettingsDefinition();
   assert.equal(definition.id, "host-balancer");
   assert.equal(definition.scope, "host");
-  assert.deepEqual(definition.schema.parse({}), { projects: {}, tuning: DEFAULT_TUNING });
+  assert.deepEqual(definition.schema.parse({}), { automatic: false, projects: {}, tuning: DEFAULT_TUNING });
 });
 
 test("allowScripts is optional and a boolean", () => {

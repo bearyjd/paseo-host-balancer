@@ -164,6 +164,8 @@ export interface ProjectHost {
 export type ProjectMap = Record<string, Record<string, ProjectHost>>;
 
 export interface BalancerSettings {
+  /** Tell every agent in a mapped repository to use pick_host by itself. */
+  automatic: boolean;
   projects: ProjectMap;
   tuning: Tuning;
 }
