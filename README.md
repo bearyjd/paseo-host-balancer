@@ -107,7 +107,20 @@ The cost of a host is `load1 / cpus + memoryWeight x memory used share + swapWei
 
 ### Leftovers
 
-A plugin reload, an update or a daemon restart during a remote start can leave a worktree or a running agent on the remote host, because the plugin's connections close before it can clean up. A cancelled call's answer reaches nobody either. The plugin log records the id of each workspace and agent before creating it, and a line starting `COULD NOT ARCHIVE` for anything it could not remove. Check `paseo plugin logs host-balancer` and archive those on that host.
+A plugin reload, an update or a daemon restart during a remote start can leave a worktree or a running agent on the remote host, because the plugin's connections close before it can clean up.
+
+Before it asks a remote host to create a worktree or an agent, the plugin records the start in `<paseo home>/plugin-data/host-balancer/starts/`, one file per start, holding ids and a time only, readable by its owner only. `<paseo home>` is `PASEO_HOME`, or `~/.paseo`. The record is removed when the start completes or its cleanup succeeds. A workspace that `pick_host` has returned is complete and is never treated as left over. A file that cannot be read is renamed to `.corrupt` and ignored.
+
+A later run of the plugin goes through the records it finds. Paseo gives a plugin no access when it starts, so this begins the first time an agent opens a session or takes a turn, or the app panel asks for something. A record is not touched until it is more than seven and a half minutes old, because the old start may still be running. Then the recorded workspace is archived, without force, only if:
+
+- its host is online and its daemon is 0.22 or later;
+- exactly one workspace there carries the record's random mark, in a `hb-...` directory;
+- it holds no agent but the one the record names, and that agent is not starting, running or waiting for a permission;
+- the remote daemon does not refuse, for example over a file that is not committed.
+
+Otherwise it is left alone, the record is kept, the plugin log says why, and the next run tries again. A record of which the host has nothing left is removed. The local branch in the mapped checkout stays, as with any archive.
+
+This does not cover everything. A cancelled call's answer reaches nobody: if the cancel arrives after `pick_host` has finished, the workspace counts as handed over. A create that the host finishes after the record was checked is not seen. The probe workspace and agents started on the local host are not recorded. The plugin log records the id of each workspace and agent before creating it, and a line starting `COULD NOT ARCHIVE` or `left alone` for what it could not remove. Check `paseo plugin logs host-balancer` and archive those on that host.
 
 ## License
 

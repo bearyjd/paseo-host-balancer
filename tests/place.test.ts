@@ -15,6 +15,7 @@ import type {
   PlacementFailure,
   RemoteCommand,
   RemotePlacementInput,
+  StartRecord,
 } from "../shared/types.ts";
 
 const HEAD = "a".repeat(40);
@@ -43,6 +44,9 @@ interface Faults {
   verifyLines?: string[];
   fetchExit?: number;
   archive?: (id: string) => object | undefined;
+  /** The disk refuses to write, or to remove, a start record. */
+  saveFails?: boolean;
+  removeFails?: boolean;
 }
 
 function harness(faults: Faults = {}) {
@@ -56,6 +60,7 @@ function harness(faults: Faults = {}) {
     await faults.at?.(point);
   };
   let serial = 0;
+  const records = new Map<string, StartRecord>();
 
   const createAgent = async (options: any) => {
     creates.agent.push(options);
@@ -136,6 +141,17 @@ function harness(faults: Faults = {}) {
   const paseo = api("daemon") as unknown as PaseoApi;
   const deps: PlaceDeps = {
     paseo,
+    records: {
+      save: (record) => {
+        if (faults.saveFails) throw new Error("disk full");
+        records.set(record.nonce, record);
+      },
+      remove: (nonce) => {
+        if (faults.removeFails) throw new Error("read-only file system");
+        records.delete(nonce);
+      },
+      list: () => [...records.values()],
+    },
     clock,
     run: () => Promise.reject(new Error("placement runs no local command")),
     probeWorkspace: async (_api, _serverId, path) => {
@@ -152,7 +168,7 @@ function harness(faults: Faults = {}) {
         : { exitCode: 0, lines: faults.verifyLines ?? [HEAD, ""] };
     },
   };
-  return { deps, log, workspaces, agents, creates, commands };
+  return { deps, log, workspaces, agents, creates, commands, records };
 }
 
 const input: RemotePlacementInput = {
@@ -882,4 +898,75 @@ test("the answer does not wait for the client to be disposed", { timeout: 5000 }
   };
   assert.equal((await placeRemote({ ...h.deps, clock: slow }, input, signal())).ok, true);
   assert.ok(h.log.includes("dispose remote"));
+});
+
+test("each remote create is recorded before the request, and the record goes on success", async () => {
+  const seen: StartRecord[][] = [];
+  const h: ReturnType<typeof harness> = harness({
+    at: (point) => {
+      if (point === "workspace" || point === "agent") seen.push([...h.records.values()]);
+    },
+  });
+  assert.equal((await placeRemote(h.deps, input, new AbortController().signal)).ok, true);
+
+  const { workspaceId, source, metadata } = h.creates.workspace[0];
+  const nonce: string = source.worktreeSlug;
+  assert.equal(metadata["host-balancer.nonce"], nonce);
+  const before = { nonce, serverId: "srv-1", workspaceId, at: seen[0]![0]!.at };
+  assert.deepEqual(seen, [[before], [{ ...before, agentId: h.creates.agent[0].agentId }]]);
+  assert.deepEqual([...h.records], []);
+
+  const prepared = harness();
+  assert.equal((await prepareRemote(prepared.deps, input, new AbortController().signal)).ok, true);
+  assert.deepEqual([...prepared.records], []);
+});
+
+test("a record goes when cleanup succeeds, and stays when it does not or cannot tell", async () => {
+  const fail = (point: string) => (at: string) => {
+    if (at === point) throw new Error("boom");
+  };
+  const cleaned = run({ at: fail("agent") });
+  failed(await cleaned.result);
+  assert.equal(cleaned.records.size, 0);
+
+  const refused = run({ verifyLines: [], archive: () => ({ archivedAt: null, error: "in use" }) });
+  failed(await refused.result);
+  assert.equal(refused.records.size, 1);
+
+  const unknown = run({
+    at: (point) => {
+      if (point === "workspace" || point === "list") throw new Error("connection lost");
+    },
+  });
+  failed(await unknown.result);
+  assert.equal(unknown.records.size, 1);
+});
+
+test("a record that cannot be cleared fails the start, so nothing handed out stays recorded", async () => {
+  const h = run({ removeFails: true });
+  const result = failed(await h.result);
+  assert.match(result.error, /read-only file system/);
+  assert.deepEqual([...h.workspaces], []);
+  assert.deepEqual([...h.agents], []);
+
+  const prepared = harness({ removeFails: true });
+  failed(await prepareRemote(prepared.deps, input, new AbortController().signal));
+  assert.deepEqual([...prepared.workspaces], []);
+});
+
+test("a record that cannot be written is logged and does not stop the start", async () => {
+  const h = harness({ saveFails: true, removeFails: true });
+  const lines: string[] = [];
+  const deps = { ...h.deps, log: (line: string) => lines.push(line) };
+  assert.equal((await placeRemote(deps, input, new AbortController().signal)).ok, true);
+  assert.match(lines.join("\n"), /could not record the start hb-.*disk full/);
+});
+
+test("a local placement records nothing", async () => {
+  const h = harness({ saveFails: true });
+  const lines: string[] = [];
+  const local = { serverId: "srv-local", workspaceId: "wks_caller", cwd: "/repo", agent: input.agent };
+  const deps = { ...h.deps, log: (line: string) => lines.push(line) };
+  assert.equal((await placeLocal(deps, local, new AbortController().signal)).ok, true);
+  assert.doesNotMatch(lines.join("\n"), /record/);
 });

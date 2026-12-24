@@ -130,6 +130,7 @@ function harness(options: Options = {}) {
 
   const schema = createSettingsSchema();
   const deps: PickDeps = {
+    records: { save() {}, remove() {}, list: () => [] },
     settings: {
       read: async () => ({
         status: "ready",
