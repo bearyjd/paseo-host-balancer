@@ -463,7 +463,7 @@ export async function findAgent(
   } catch (error) {
     // Only an answer about this agent proves it is absent: "workspace not found for agent x" does not.
     const text = describe(error);
-    if (/\bagent(?: \S+)? not found/i.test(text)) return [];
+    if (/\bagent not found/i.test(text) || text.toLowerCase().includes(`agent ${agentId} not found`.toLowerCase())) return [];
     throw error;
   }
 }

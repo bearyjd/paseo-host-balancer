@@ -96,6 +96,8 @@ Not checked: longer tasks and other providers.
 
 Checked on 2026-12-24 in the web app in a headless Chromium, with the same two daemons: finding a repository on the second host, **Add**, the switch, **Remove** with cancel and confirm, **Refresh**, a settings file changed by hand in between (nothing was saved, and the screen said so) and an invalid settings file (nothing could be changed). Not checked: the desktop and mobile apps.
 
+The screen was run again after its first review, for **Remove** with two keys for one repository and for a second checkout on the same host. Covered by unit tests only: the choice of the key from `origin`, the match on a missing agent, the cut of long error texts, and what the reviews after that changed.
+
 ## 0.2.0 checks
 
 | Check | Result |

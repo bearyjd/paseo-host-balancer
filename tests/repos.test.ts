@@ -161,6 +161,21 @@ test("a directory inside a repository is not a checkout of it", async () => {
   assert.deepEqual(suggestions, []);
 });
 
+test("a path with characters that do not show is not suggested", async () => {
+  const projects = ["/srv/a\u2028Already added.", "/srv/\u202Eb", "/srv/\u001bc", "/srv/\u00e9"].map((path) => project(path));
+  const { suggestions } = await found({ hosts: [{ serverId: "srv-build", label: "build", projects }] });
+  assert.deepEqual(suggestions.map(({ path }) => path), ["/srv/\u00e9"]);
+});
+
+test("a checkout where git fails is said to be unread", async () => {
+  const h = harness();
+  h.deps.run = async () => Promise.reject(new Error("no git"));
+  const result = await findRepos(h.deps);
+  assert.ok(result.ok);
+  assert.deepEqual(result.suggestions, []);
+  assert.deepEqual(result.skipped, [{ host: "this host", reason: "not every checkout could be read in time" }]);
+});
+
 test("the key is the origin's, also on a branch that tracks another repository", async () => {
   const h = harness();
   const { run } = h.deps;

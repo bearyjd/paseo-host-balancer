@@ -36,6 +36,8 @@ function gitProjects(listed: unknown): { key: string; path: string }[] {
   return listed.flatMap((entry) => {
     const project = gitProject.safeParse(entry);
     if (!project.success || toMappedPath(project.data.projectRootPath) === null) return [];
+    // Characters that show nothing, or turn the text around, could make the screen show another path.
+    if (/[\p{C}\p{Zl}\p{Zp}]/u.test(project.data.projectRootPath)) return [];
     return [{ key: project.data.projectKey, path: project.data.projectRootPath }];
   });
 }
@@ -97,15 +99,21 @@ export async function findRepos(deps: Deps): Promise<FoundRepos> {
     // The key to store comes from the local checkout, never from what a remote host said.
     const keys = new Map<string, string>();
     const queue = [...new Set(hosts.flatMap((host) => host.projects.flatMap(({ key }) => local.get(key)!)))];
+    let unread = false;
     const readers = Array.from({ length: GIT_AT_ONCE }, async () => {
       for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
-        const repoKey = await findOriginKey(deps, path, over.signal);
-        if (repoKey !== null) keys.set(path, repoKey);
+        try {
+          const repoKey = await findOriginKey(deps, path, over.signal);
+          if (repoKey !== null) keys.set(path, repoKey);
+        } catch {
+          unread = true;
+        }
       }
     });
     await bounded(clock, Promise.all(readers), GIT_LIMIT_MS).catch(() => {
-      skipped.push({ host: "this host", reason: "not every checkout could be read in time" });
+      unread = true;
     });
+    if (unread) skipped.push({ host: "this host", reason: "not every checkout could be read in time" });
 
     const suggestions: RepoSuggestion[] = [];
     for (const { serverId, labels, name, projects } of hosts) {

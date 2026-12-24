@@ -99,13 +99,16 @@ export async function findRepoKey(
   return unfinished() ? null : repoKey;
 }
 
-/** The repository that origin names in cwd, or null. This is what a mapped checkout is compared with. */
+/**
+ * The repository that origin names in cwd, or null. This is what a mapped checkout is compared with.
+ * Throws when git does not finish.
+ */
 export async function findOriginKey(deps: Pick<Deps, "run">, cwd: string, signal: AbortSignal): Promise<string | null> {
-  const { git, config } = gitIn(deps, cwd, signal);
+  const { git, config, unfinished } = gitIn(deps, cwd, signal);
   // Outside a repository, git still answers from the user's own configuration.
   const inside = await git(["rev-parse", "--is-inside-work-tree"]);
-  if (inside?.exitCode !== 0 || inside.stdout.trim() !== "true") return null;
-  const [url] = await config("remote.origin.url");
+  const [url] = inside?.exitCode === 0 && inside.stdout.trim() === "true" ? await config("remote.origin.url") : [];
+  if (unfinished()) throw new Error("git did not finish");
   return url === undefined ? null : normalizeRemoteUrl(url);
 }
 
