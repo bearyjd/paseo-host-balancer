@@ -1,5 +1,7 @@
 // Whether the caller's work can be reproduced on another host. Owned by builder "place".
 // Tests: tests/git-safety.test.ts, against real temporary repositories.
+import { stat } from "node:fs/promises";
+import { resolve } from "node:path";
 import type {
   CommandResult,
   Deps,
@@ -87,7 +89,29 @@ export async function checkGitSafety(
     const blob = /^100(?:644|755) blob ([0-9a-f]+)\t/.exec(listed.stdout)?.[1];
     if (blob === undefined) return { present: true, runs: "is not a regular file" };
     const content = await git([real, "cat-file", "blob", blob]);
-    return content?.exitCode === 0 ? { present: true, runs: whatRuns(content.stdout) } : unread;
+    if (content?.exitCode !== 0) return unread;
+    const runs = whatRuns(content.stdout);
+    if (runs !== null) return { present: true, runs };
+
+    // A checkout converts the blob by these attributes, so the new worktree can read otherwise.
+    const where = await git(["rev-parse", "--show-cdup", "--git-path", "info/attributes"]);
+    const [cdup, local, end] = where?.exitCode === 0 ? where.stdout.split("\n") : [];
+    if (cdup === undefined || local === undefined || end !== "") return unread;
+    // info/attributes outranks the commit's and can hide what another host would apply.
+    try {
+      if ((await stat(resolve(cwd, local))).size > 0) {
+        return { present: true, runs: "cannot be checked while .git/info/attributes is not empty" };
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return unread;
+    }
+    // --source needs git 2.40; an older git fails here.
+    const names = ["working-tree-encoding", "filter", "ident"];
+    const asked = await git([real, "check-attr", "-z", `--source=${head}`, ...names, "--", `${cdup}paseo.json`]);
+    const fields = asked?.exitCode === 0 ? asked.stdout.split("\0") : [];
+    if (fields.length !== names.length * 3 + 1) return unread;
+    const set = names.filter((_, i) => !["unspecified", "unset"].includes(fields[i * 3 + 2]!));
+    return { present: true, runs: set.length === 0 ? null : `is converted on checkout (${set.join(", ")} attribute)` };
   }
 
   const inside = await git(["rev-parse", "--is-inside-work-tree"]);

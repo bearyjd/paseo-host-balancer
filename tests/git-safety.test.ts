@@ -459,7 +459,7 @@ test("a symlink or a directory named paseo.json counts as running something", as
 });
 
 test("a paseo.json that git cannot produce counts as running something", async () => {
-  for (const command of ["ls-tree", "cat-file"]) {
+  for (const command of ["ls-tree", "cat-file", "--show-cdup", "check-attr"]) {
     for (const fail of [true, false]) {
       const broken: CommandRunner = async (program, args, options) => {
         if (!args.includes(command)) return runCommand(program, args, options);
@@ -469,6 +469,85 @@ test("a paseo.json that git cannot produce counts as running something", async (
       const found = await paseoJsonAfter(write("{}"), "", broken);
       assert.deepEqual(found, { present: true, runs: "could not be read" }, command);
     }
+  }
+});
+
+// Harmless as a blob. With working-tree-encoding, git stores each backslash as a yen sign.
+const ESCAPED = '{"worktree":{"\\u0073etup":"echo ran"}}';
+const ENCODED = "working-tree-encoding=SHIFT-JIS";
+const converted = (name: string) => ({ present: true, runs: `is converted on checkout (${name} attribute)` });
+const attributed = (attributes: string, text = "{}") => (work: string) => {
+  writeFileSync(join(work, ".gitattributes"), attributes);
+  write(text)(work);
+};
+
+test("a paseo.json that a checkout re-encodes is not judged by its blob", async () => {
+  const { work, root } = fixture();
+  attributed(`paseo.json ${ENCODED}\n`, ESCAPED)(work);
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "change");
+  git(work, "push", "-q");
+  assert.equal(whatRuns(git(work, "cat-file", "blob", "HEAD:paseo.json")), null);
+  const added = join(root, "added");
+  git(work, "worktree", "add", "-q", "--detach", added);
+  assert.equal(whatRuns(readFileSync(join(added, "paseo.json"), "utf8")), "sets worktree.setup");
+  assert.deepEqual(repoOf(await check(work)).paseoJson, converted("working-tree-encoding"));
+});
+
+test("an attribute that converts the root paseo.json counts as running something", async () => {
+  for (const [attributes, name] of [
+    ["paseo.json filter=x\n", "filter"],
+    ["*.json ident\n", "ident"],
+    ["[attr]m ident\npaseo.json m\n", "ident"],
+  ] as const) {
+    assert.deepEqual(await paseoJsonAfter(attributed(attributes)), converted(name), attributes);
+  }
+  // From a subdirectory it is still the root file that is asked about.
+  const nested = (work: string) => {
+    attributed("/paseo.json ident\n")(work);
+    mkdirSync(join(work, "sub"));
+    writeFileSync(join(work, "sub", "a"), "a");
+  };
+  assert.deepEqual(await paseoJsonAfter(nested, "sub"), converted("ident"));
+  const harmless = "* text=auto eol=crlf\n*.png filter=lfs\npaseo.json -ident -filter\n";
+  assert.deepEqual(await paseoJsonAfter(attributed(harmless)), { present: true, runs: null });
+});
+
+test("local attributes cannot hide what the commit's attributes convert", async () => {
+  const { work } = fixture();
+  attributed(`paseo.json ${ENCODED}\n`, ESCAPED)(work);
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "change");
+  git(work, "push", "-q");
+  writeFileSync(join(work, ".git", "info", "attributes"), "paseo.json !working-tree-encoding\n");
+  // As checked out under the mask, so status stays clean.
+  rmSync(join(work, "paseo.json"));
+  git(work, "checkout", "-q", "--", "paseo.json");
+  mkdirSync(join(work, "sub"));
+  for (const from of ["", "sub"]) {
+    assert.match(repoOf(await check(join(work, from))).paseoJson.runs ?? "", /info\/attributes/, from);
+  }
+});
+
+test("the attributes are read from the commit, not the work tree or a replacement", async () => {
+  const masks: ((work: string) => void)[] = [
+    (work) => {
+      git(work, "update-index", "--skip-worktree", ".gitattributes");
+      writeFileSync(join(work, ".gitattributes"), "");
+    },
+    (work) => {
+      writeFileSync(join(work, "..", "empty"), "");
+      git(work, "replace", git(work, "rev-parse", "HEAD:.gitattributes"), git(work, "hash-object", "-w", "../empty"));
+    },
+  ];
+  for (const mask of masks) {
+    const { work } = fixture();
+    attributed("paseo.json ident\n")(work);
+    git(work, "add", "-A");
+    git(work, "commit", "-q", "-m", "change");
+    git(work, "push", "-q");
+    mask(work);
+    assert.deepEqual(repoOf(await check(work)).paseoJson, converted("ident"));
   }
 });
 
