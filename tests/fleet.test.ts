@@ -129,9 +129,10 @@ function fleet(specs: Record<string, HostSpec>, options: Options = {}) {
       },
       agents: {
         ref: agentRef(host.agents),
-        list: async () => {
+        list: async (options: any) => {
           await at("list agents");
-          return page([...host.agents.values()].map((agent) => ({ agent })));
+          const listed = [...host.agents.values()].filter((a) => options.filter?.includeArchived || !a.archivedAt);
+          return page(listed.map((agent) => ({ agent })));
         },
       },
       workspaces: {
@@ -412,7 +413,7 @@ test("a cancel at any step of a start leaves no worktree, agent, terminal, clien
   }
 });
 
-test("after a restart in the middle of a start, the next run archives what was made and nothing else", async () => {
+test("after a restart in the middle of a start, the next run archives only what never got to an agent", async () => {
   for (const via of ["tool", "panel"] as const) {
     const clean = fleet(three(), busy);
     await clean.start(via);
@@ -447,17 +448,25 @@ test("after a restart in the middle of a start, the next run archives what was m
         continue;
       }
       assert.equal(h.records.list().length, 1, where);
+      const [left] = h.records.list();
       await h.restart();
-      const [agent] = h.liveAgents();
-      if (agent) {
+      if (left!.agentId) {
+        // The start reached its agent, which the host may or may not have made.
         withAgent += 1;
-        for (const status of ["running", "idle", "closed"]) {
-          agent.status = status;
+        assert.deepEqual([made(), h.records.list()], [1, [left]], where);
+        const [agent] = h.liveAgents();
+        if (agent) {
+          for (const status of ["running", "idle", "closed"]) {
+            agent.status = status;
+            await h.restart();
+            assert.deepEqual([made(), agent.archivedAt, h.records.list().length], [1, undefined, 1], where);
+          }
+          agent.archivedAt = "now";
           await h.restart();
-          assert.deepEqual([made(), agent.archivedAt, h.records.list().length], [1, undefined, 1], where);
+          assert.deepEqual([made(), h.records.list()], [1, [left]], where);
         }
-        // The user says they are done with it.
-        agent.archivedAt = "now";
+        // The user archives the workspace, and the next run drops the record.
+        h.host(left!.serverId.slice("srv-".length)).workspaces.delete(left!.workspaceId);
         await h.restart();
       }
       assert.deepEqual([made(), h.liveAgents(), h.records.list()], [0, [], []], where);

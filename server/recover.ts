@@ -1,7 +1,7 @@
 // Archiving what an earlier run of the plugin left on remote hosts. Tests: tests/recover.test.ts
 //
 // Archiving the wrong thing is worse than leaving something behind. Only a workspace that carries
-// the record's nonce is archived, with no agent in it that is not archived and no live terminal,
+// the record's nonce is archived, with no agent in it, archived or not, and no live terminal,
 // and never by force. In every other case the record is kept and the reason logged.
 import type { Clock, PaseoApi, StartRecord, StartRecords } from "../shared/types.ts";
 import { releaseClient } from "./load.ts";
@@ -34,6 +34,8 @@ async function listAgents(api: PaseoApi) {
   do {
     const page = await api.agents.list({
       includeBackground: true,
+      // Without this the daemon leaves archived agents out.
+      filter: { includeArchived: true },
       page: { limit: 200, ...(cursor ? { cursor } : {}) },
     });
     agents.push(...page.entries.map((entry) => entry.agent));
@@ -64,12 +66,16 @@ async function recover(deps: RecoveryDeps, api: PaseoApi, record: StartRecord, s
   const [workspace] = matches;
   if (matches.length > 1 || !workspace) throw new Error("more than one workspace carries its nonce");
 
-  // Archiving a workspace archives the agents in it. The daemon closes agents by itself, and nothing
-  // it reports shows that nobody has used one since, so any agent that is not archived keeps it.
+  // Archiving removes the directory, ignored files too. Nothing the daemon reports shows that nobody
+  // has used an agent or its workspace, also after the agent is archived, so any agent keeps it.
   const agents = await bounded(clock, listAgents(api), CLEANUP_TIMEOUT_MS, signal);
-  const kept = agents.find((agent) => agent.workspaceId === workspace.id && !agent.archivedAt);
+  const kept = agents.find((agent) => agent.workspaceId === workspace.id);
   if (kept) {
     throw new Error(`an agent is in it (${kept.status}), and the host cannot show that nobody has used it`);
+  }
+  // The daemon does not list an agent whose provider is not registered.
+  if (record.agentId && !agents.some((agent) => agent.id === record.agentId)) {
+    throw new Error(`the host does not list its agent ${record.agentId}, which may still be in it`);
   }
 
   // Archiving kills the workspace's terminals and removes the directory another one may be in.

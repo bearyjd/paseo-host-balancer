@@ -278,17 +278,20 @@ async function fail(
       ? await archiveCreated(api, ledger.created, clock)
       : { archived: [], failed: [] };
   cleanup.failed.push(...ledger.unverified);
-  if (cleanup.failed.length === 0 && !ledger.unlisted) {
-    try {
-      const { record } = ledger;
-      // A host that could not save an archive may still report success.
-      if (api && record && (await bounded(clock, stillListed(api, record), CLEANUP_TIMEOUT_MS))) {
-        throw new Error("the host still lists its workspace");
-      }
-      completeRecord(deps, ledger);
-    } catch (why) {
-      deps.log?.(`could not clear the record of the start ${ledger.record?.nonce}: ${describe(why)}`);
+  const nonce = ledger.record?.nonce;
+  try {
+    // A host that could not save an archive may still report success, so it is asked again.
+    const gone = cleanup.archived.find((resource) => resource.kind === "workspace");
+    const wanted = gone && { workspaceId: gone.id, nonce };
+    if (api && wanted && (await bounded(clock, stillListed(api, wanted), CLEANUP_TIMEOUT_MS))) {
+      cleanup.archived = cleanup.archived.filter((resource) => resource !== gone);
+      // Its text says that the host archived the workspace.
+      cleanup.leftBehind = (cleanup.leftBehind ?? []).filter(({ id }) => id !== gone.id);
+      cleanup.failed.push({ ...gone, error: "the host reported it archived, but still lists it" });
     }
+    if (cleanup.failed.length === 0 && !ledger.unlisted) completeRecord(deps, ledger);
+  } catch (why) {
+    deps.log?.(`could not finish cleaning up the start ${nonce ?? "(never recorded)"}: ${describe(why)}`);
   }
   // Logged because a cancelled call's answer reaches nobody.
   for (const { kind, id, serverId, error: why } of cleanup.failed) {
@@ -355,15 +358,18 @@ async function findWorkspace(api: PaseoApi, workspaceId: string, slug: string): 
 
 /**
  * Whether anything on the host could still be the workspace of a record. Wider than
- * findWorkspace(), because a match only keeps the record.
+ * findWorkspace(), because a match only keeps the record, or reports the workspace as not archived.
  */
-export async function stillListed(api: PaseoApi, { workspaceId, nonce }: StartRecord): Promise<boolean> {
+export async function stillListed(
+  api: PaseoApi,
+  { workspaceId, nonce }: { workspaceId: string; nonce?: string | undefined },
+): Promise<boolean> {
   const entries = await listWorkspaces(api);
   return entries.some(
     (entry) =>
       entry.id === workspaceId ||
-      entry.workspaceDirectory?.split("/").pop() === nonce ||
-      entry.metadata?.[NONCE_KEY] === nonce,
+      (nonce !== undefined &&
+        (entry.workspaceDirectory?.split("/").pop() === nonce || entry.metadata?.[NONCE_KEY] === nonce)),
   );
 }
 

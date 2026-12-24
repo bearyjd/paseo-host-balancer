@@ -23,9 +23,12 @@ Fixed after 0.2.0, checked against fake hosts and temporary repositories only:
 | Low | The mapped checkout's `origin` was not compared with the project map key, and scp-like URLs with absolute and relative paths shared a key. | It is compared before anything is fetched or created, and they have different keys. |
 | Medium | Leftover cleanup checked agents, not terminals. | A workspace with a terminal, or whose terminals cannot be listed, is left alone. |
 | Medium | If the remote daemon could not save an archive, it still reported success, and the start's record was removed. | The record is removed only when the workspace is no longer listed. |
-| Medium | A leftover agent that you took over, or one about to be resumed, could look closed and be archived with its worktree. | A workspace with an agent that is not archived is left alone, so these starts are no longer cleaned up by themselves. |
+| Medium | A leftover agent that you took over, or one about to be resumed, could look closed and be archived with its worktree. | A workspace with an agent in it, archived or not, is left alone, so these starts are no longer cleaned up by themselves. |
 | Medium | The cleanup tried each record once for each plugin run, so a host not yet connected waited for the next run. | It is tried again in the same run, six times over about half an hour. |
 | Medium | After a start request that failed, the panel could leave out that every host should be checked. | It says so for as long as it is not known whether the request arrived. |
+| Low | A leftover workspace whose agent you archived was archived by a later run, files that git ignores included. | A workspace that holds an agent, archived or not, is left alone. |
+| Low | The daemon does not list an agent whose provider is not registered, so the workspace of a leftover start could look empty. | It is kept when the daemon does not list the agent the record names. |
+| Low | After a failed start, the answer said a workspace was archived while the host still listed it. | It is reported as not archived. |
 
 Open:
 
@@ -35,7 +38,9 @@ Open:
 | Low | Archiving runs the `worktree.teardown` of the file then in the worktree, which the agent may have changed. |
 | Low | The mapped checkout can change between its check and the create. |
 | Low | A dry run does not look at the remote checkout. |
-| Low | A leftover workspace whose agent you archived is archived by a later run, files that git ignores included, even if you worked there before. |
+| Low | The cleanup does not see an agent that the daemon does not list and the start's record does not name, so it can archive that agent's workspace. |
+| Low | `release_host` does not ask the host again, so it reports success for an archive that the host could not save. |
+| Limit | A leftover workspace whose start got as far as asking for an agent stays until you archive it, even if the agent was never made. |
 | Limit | Anything that can write `.git/config` can make the plugin's `git` calls run commands. |
 | Limit | A secret in an error text that matches none of the redaction patterns is passed on. |
 

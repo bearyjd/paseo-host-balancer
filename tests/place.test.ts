@@ -51,6 +51,8 @@ interface Faults {
   fetchExit?: number;
   dropExit?: number;
   archive?: (id: string) => object | undefined;
+  /** The host reports a workspace archive as done and could not save it. */
+  unsaved?: boolean;
   /** The disk refuses to write, or to remove, a start record. */
   saveFails?: boolean;
   removeFails?: boolean;
@@ -120,10 +122,9 @@ function harness(faults: Faults = {}) {
       },
       archive: async (id: string) => {
         await at(`archive ${id}`);
-        const refused = faults.archive?.(id);
-        if (refused) return refused;
-        workspaces.delete(id);
-        return { archivedAt: "now", error: null };
+        const answer: { archivedAt?: string | null } = faults.archive?.(id) ?? { archivedAt: "now", error: null };
+        if (answer.archivedAt && !faults.unsaved) workspaces.delete(id);
+        return answer;
       },
       ref: (id: string) => ({
         agents: {
@@ -1410,12 +1411,60 @@ test("the checkout script sees a paseo.json in the main checkout of a mapped wor
   assert.equal(seed(), "HB-SEED yes");
 });
 
-test("a record stays when the host reports an archive but still lists the workspace", async () => {
+const STILL_LISTED = "the host reported it archived, but still lists it";
+
+test("a workspace the host still lists after an archive is reported as not archived", async () => {
   const lines: string[] = [];
-  // Answered as done, and nothing removed: what a host does that could not save it.
-  const h = harness({ verifyLines: [], archive: () => ({ archivedAt: "now", error: null }) });
+  const h = harness({
+    at: (point) => {
+      if (point === "agent") throw new Error("provider is not available");
+    },
+    unsaved: true,
+    archive: () => ({ archivedAt: "now", error: null, directoryLeftBehind: { path: "/trees/hb-1", reason: "busy" } }),
+  });
+  h.deps.log = (line) => lines.push(line);
+  const result = failed(await placeRemote(h.deps, input, signal()));
+  const id = h.creates.workspace[0].workspaceId;
+  assert.deepEqual(result.cleanup.archived.map((r) => r.kind), ["agent"]);
+  assert.deepEqual(result.cleanup.failed, [{ kind: "workspace", id, serverId: "srv-1", error: STILL_LISTED }]);
+  // Nothing may say that the host archived it.
+  assert.deepEqual(result.cleanup.leftBehind, []);
+  assert.equal(h.records.size, 1);
+  assert.ok(lines.includes(`COULD NOT ARCHIVE workspace ${id} on server srv-1: ${STILL_LISTED}`), lines.join("\n"));
+  assert.ok(!lines.some((line) => line.startsWith("directory left behind")));
+});
+
+test("a still listed workspace is found without a record, and beside another failure", async () => {
+  const noRecord = harness({ verifyLines: [], unsaved: true, saveFails: true });
+  assert.deepEqual(failed(await placeRemote(noRecord.deps, input, signal())).cleanup.archived, []);
+
+  const agentToo = harness({
+    at: (point) => {
+      if (point === "agent" || /^archive (?!wks_)/.test(point)) throw new Error("boom");
+    },
+    unsaved: true,
+  });
+  const result = failed(await placeRemote(agentToo.deps, input, signal()));
+  assert.deepEqual(result.cleanup.archived, []);
+  assert.deepEqual(result.cleanup.failed.map((r) => r.kind), ["agent", "workspace"]);
+
+  // Saved, with no record to match by: another workspace is not taken for this one.
+  const saved = harness({ verifyLines: [], saveFails: true });
+  saved.workspaces.set("wks_user", { id: "wks_user", workspaceDirectory: "/home/me/project" });
+  const clean = failed(await placeRemote(saved.deps, input, signal())).cleanup;
+  assert.deepEqual([clean.archived.map((r) => r.kind), clean.failed], [["workspace"], []]);
+});
+
+test("a record stays when the workspaces cannot be listed after an archive", async () => {
+  const lines: string[] = [];
+  const h = harness({
+    verifyLines: [],
+    at: (point) => {
+      if (point === "list") throw new Error("connection lost");
+    },
+  });
   h.deps.log = (line) => lines.push(line);
   failed(await placeRemote(h.deps, input, signal()));
   assert.equal(h.records.size, 1);
-  assert.match(lines.join("\n"), /could not clear the record.*still lists its workspace/);
+  assert.match(lines.join("\n"), /could not finish cleaning up the start hb-.*connection lost/);
 });
