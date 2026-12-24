@@ -90,7 +90,7 @@ Project keys are repository URLs in any form (HTTPS, SSH or scp-like). Host keys
 | `swapWeight` | 0.25 | Cost per unit of used swap share. |
 | `recentPlacementLoad` | 2 | Load added for each recent placement. |
 | `recentWindowMs` | 120000 | How long a placement counts as recent. |
-| `localPreference` | 0.85 | The local host wins unless a remote one is cheaper by more. See [docs/tuning.md](docs/tuning.md). |
+| `localPreference` | 0.25 | The local host wins unless a remote one is cheaper by more. See [docs/tuning.md](docs/tuning.md). |
 | `minAvailableMb` | 2048 | A host with less available memory is skipped. |
 | `probeDeadlineMs` | 5000 | A host with no reading in this time is skipped. |
 
@@ -103,7 +103,7 @@ The cost of a host is `load1 / cpus + memoryWeight x memory used share + swapWei
 - Files marked `assume-unchanged` or `skip-worktree` are not seen as changes.
 - Anything that can write the repository's `.git/config` can make the plugin's `git` calls run commands as the daemon user, for example through `core.sshCommand`. Paseo's own git calls share much of this.
 - The mapped checkout's `origin` is not compared with the project map key. Point each entry at a clone of that repository.
-- With two idle hosts, five calls in a row may all pick the local one: how many it takes before one goes remote grows with the CPU count. See [docs/tuning.md](docs/tuning.md).
+- Short, mostly single-threaded jobs may finish later on a remote host with slower cores. Raise `localPreference` if that matters more to you than spreading the work. See [docs/tuning.md](docs/tuning.md).
 
 ### Leftovers
 

@@ -125,7 +125,7 @@ export const DEFAULT_TUNING: Readonly<Tuning> = Object.freeze({
   swapWeight: 0.25,
   recentPlacementLoad: 2,
   recentWindowMs: 120_000,
-  localPreference: 0.85,
+  localPreference: 0.25,
   minAvailableMb: 2048,
   probeDeadlineMs: 5000,
 });

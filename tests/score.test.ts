@@ -123,3 +123,15 @@ test("an earlier exclusion is named even when a host is chosen", () => {
   const off: Exclusion = { host: "far", serverId: null, code: "offline", message: "offline" };
   assert.match(choose([local()], [off]).reason, /Skipped far \(offline\)\./);
 });
+
+for (const cpus of [8, 20]) {
+  test(`at the default tuning, five calls on idle hosts do not all stay on a local host with ${cpus} CPUs`, () => {
+    const placed: string[] = [];
+    for (let call = 0; call < 5; call += 1) {
+      const count = (serverId: string) => placed.filter((id) => id === serverId).length;
+      placed.push(chooseHost([local({ cpus }), reading("a")], count, DEFAULT_TUNING, []).chosen!.host.serverId);
+    }
+    assert.equal(placed[0], "id-here");
+    assert.ok(placed.includes("id-a"), placed.join(", "));
+  });
+}

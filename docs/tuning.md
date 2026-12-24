@@ -1,6 +1,8 @@
 # Tuning on two real hosts
 
-The cost of a host is `load1 / cpus + 0.5 * memory used share + 0.25 * swap used share`. The local host wins unless a remote one is cheaper by more than `localPreference`. Tuning changed one default: `localPreference` went from 0.25 to 0.85.
+The cost of a host is `load1 / cpus + 0.5 * memory used share + 0.25 * swap used share`. The local host wins unless a remote one is cheaper by more than `localPreference`.
+
+**The default stays at 0.25, although 0.85 fitted the timings below better.** The timed job was short and mostly single-threaded, which favours the host with faster cores. The plugin is for long, parallel builds and test runs that overload the local host, and those were not timed. At 0.85 the scoring would also keep five calls in a row local when these two hosts are idle. If your jobs look like the one below, a higher value will suit you better.
 
 ## Hosts and job
 
@@ -39,8 +41,8 @@ The memory and swap weights were held at their starting values. With two hosts w
 
 ## What this does not show
 
-- The local CPU is faster per core, and the cost has no term for that. Its full swap also raises its cost by about 0.25, yet it still finished sooner in most pairs. `localPreference` absorbs both, so 0.85 describes this pair of hosts. Set it lower if your hosts are alike.
-- A higher preference spreads placements later. With two idle and otherwise equal hosts, the local one takes 4 calls in a row on 8 CPUs, or 9 on 20, before `recentPlacementLoad` sends one away. With 0.25 it was 2 and 3.
+- The local CPU is faster per core, and the cost has no term for that. Its full swap also raises its cost by about 0.25, yet it still finished sooner in most pairs. `localPreference` absorbs both, so 0.85 describes this pair of hosts and this job.
+- A higher preference spreads placements later. With two idle and otherwise equal hosts, the local one takes 4 calls in a row on 8 CPUs, or 9 on 20, before `recentPlacementLoad` sends one away. With the default 0.25 it is 2 and 3.
 - One short, mostly single-threaded job. A long parallel build may favour the host with more idle CPUs.
 - The local host's load was not controlled.
 - One session of about 20 minutes. Runs alternate between the two halves, so neighbouring runs from the same busy spell land on both sides, and 84% is optimistic. The gap to the 40% of the starting values is wide enough to stand.
