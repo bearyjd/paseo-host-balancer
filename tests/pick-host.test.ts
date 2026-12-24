@@ -324,7 +324,7 @@ test("a dirty tree, an unpushed commit and a detached HEAD each refuse the remot
   const cases: [Options, RegExp][] = [
     [{ status: " M file\0" }, /uncommitted changes/],
     [{ status: "?? new\0" }, /untracked files/],
-    [{ unpushed: true }, /not the tip of the upstream branch/],
+    [{ unpushed: true }, /HEAD could not be shown to be on the upstream branch/],
     [{ detached: true }, /HEAD is not on a branch/],
   ];
   for (const [options, why] of cases) {

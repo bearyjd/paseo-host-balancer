@@ -97,13 +97,15 @@ export async function findRepoKey(
 
 /**
  * cwd is the calling agent's directory as the daemon reports it, never tool input. ok only when
- * the tree has no changes and no untracked files, HEAD is on a branch with an upstream, and a
- * fresh `git ls-remote` of that upstream branch reports exactly HEAD. The local tracking ref is
- * not evidence. Every problem found is reported. git runs through deps.run without a shell, with
- * GIT_TERMINAL_PROMPT=0 and a timeout, and must never wait for a password. A failure to check is
- * a problem, not a pass. Remote URLs may carry credentials: they are never logged or returned,
- * including inside git's error text; only the repoKey leaves this function. Rejects only on
- * cancel.
+ * the tree has no changes and no untracked files, HEAD is on a branch with an upstream, and HEAD is
+ * the tip that a fresh `git ls-remote` of that upstream branch reports, or an ancestor of it. When
+ * that tip was never fetched here, HEAD must be on the local tracking ref. That ref can be out of
+ * date, so it does not prove that the remote still has the commit: prepareRemote() asks again on
+ * the other host, after its own fetch. No branch is fetched here. Every problem found is reported.
+ * git runs through deps.run without a shell, with GIT_TERMINAL_PROMPT=0 and a timeout, and must
+ * never wait for a password. A failure to check is a problem, not a pass. Remote URLs may carry
+ * credentials: they are never logged or returned, including inside git's error text; only the
+ * repoKey leaves this function. Rejects only on cancel.
  *
  * repoKey comes from the URL as configured (`git config`), not from `git remote get-url`, which
  * applies insteadOf rewrites. A URL with no key is "unsupported-remote".
@@ -161,6 +163,24 @@ export async function checkGitSafety(
     if (fields.length !== names.length * 3 + 1) return unread;
     const set = names.filter((_, i) => !["unspecified", "unset"].includes(fields[i * 3 + 2]!));
     return { present: true, runs: set.length === 0 ? null : `is converted on checkout (${set.join(", ")} attribute)` };
+  }
+
+  /** Whether head was pushed to the upstream branch, whose tip on the remote is another commit. */
+  async function isBehind(ref: string, head: string, tip: string): Promise<boolean> {
+    // A partial clone would otherwise fetch a commit it does not have. git before 2.45 does not know
+    // the first variable; the second leaves it no way to reach a remote. Grafts, like replace refs,
+    // are a local rewriting of history that the remote does not have.
+    const offline = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_GRAFT_FILE: "/dev/null" };
+    const isAncestor = async (of: string) =>
+      (await git(["--no-replace-objects", "merge-base", "--is-ancestor", head, of], LOCAL_TIMEOUT_MS, offline))?.exitCode === 0;
+    const known = await git(["cat-file", "-e", tip], LOCAL_TIMEOUT_MS, offline);
+    if (known?.exitCode === 0) return isAncestor(tip);
+    // 1 is git's answer for a commit that is not here. Anything else is a failure to look.
+    if (known?.exitCode !== 1) return false;
+    // A fetch refspec can also track a branch as a local one, even as this same one.
+    const tracking = await git(["for-each-ref", "--format=%(upstream)", ref]);
+    const upstreamRef = tracking?.exitCode === 0 ? tracking.stdout.trim() : "";
+    return upstreamRef.startsWith("refs/remotes/") && isAncestor(upstreamRef);
   }
 
   const inside = await git(["rev-parse", "--is-inside-work-tree"]);
@@ -231,8 +251,8 @@ export async function checkGitSafety(
     .find(([, name]) => name === upstream.merge)?.[0];
   if (tip === undefined) {
     problem("not-pushed", "the upstream branch does not exist on the remote");
-  } else if (head !== null && tip !== head) {
-    problem("not-pushed", "HEAD is not the tip of the upstream branch on the remote");
+  } else if (head !== null && tip !== head && !(await isBehind(ref, head, tip))) {
+    problem("not-pushed", "HEAD could not be shown to be on the upstream branch on the remote");
   }
 
   if (problems.length > 0 || head === null) return unsafe();
