@@ -169,6 +169,25 @@ test("an agent whose past is not known is not refused", async () => {
   assert.equal(await open(child("parent")), INSTRUCTIONS);
 });
 
+test("an agent that was opened again is not refused, also without a close in between", async () => {
+  for (const reason of ["resume", "refresh", "import"]) {
+    const { open } = opener();
+    await open(session());
+    await open(session({ reason }));
+    assert.equal(await open(child("parent")), INSTRUCTIONS, reason);
+  }
+  // A provider switch opens the agent as if it were new.
+  const { automatic, open } = opener();
+  await open(session());
+  automatic.picked("parent");
+  assert.equal(await open(session(), daemon("parent")), INSTRUCTIONS);
+  assert.equal(await open(child("parent")), INSTRUCTIONS);
+  // Opened again without pick_host, by a session that cannot use it.
+  await open(session({ agentId: "p2" }));
+  await open({ ...session({ agentId: "p2" }), capabilities: session({}, { tools: false }).capabilities });
+  assert.equal(await open(child("p2")), INSTRUCTIONS);
+});
+
 test("only the start of a new agent in its parent's own workspace is refused", async () => {
   const { open } = opener();
   await open(session());
@@ -185,7 +204,7 @@ test("only the start of a new agent in its parent's own workspace is refused", a
   // As when the user switches the provider of a sub-agent, or opens a stored one.
   assert.equal(await open(child("parent"), daemon("child")), INSTRUCTIONS, "there already");
   const failing = { agents: { ref: () => ({ refresh: async () => Promise.reject(new Error("closed")) }) } };
-  assert.equal(await open(child("parent"), failing as any), null, "not known whether it is there");
+  assert.equal(await open(child("parent"), failing as any), INSTRUCTIONS, "not known whether it is there");
   const hanging = { agents: { ref: () => ({ refresh: never }) } };
   assert.equal(await open(child("parent"), hanging as any), null, "no answer");
 

@@ -22,7 +22,7 @@ export const INSTRUCTIONS = [
   "- The user names a host, or says that the agent must run here.",
   "- The agent is to run in a workspace or worktree that you or the user chose or made for it, or in another repository.",
   "- The work needs something only this machine or this checkout has, such as a running program, a device or a file git ignores.",
-  "- The result has to come back as commits, and the user has not said that pushing a branch is fine.",
+  "- The result is changed files or commits that the user will want here, and the user has not said that pushing a branch is fine. On another host they stay there.",
   `- ${TOOL_NAME} failed. Then start the agent in the normal way and tell the user why it failed.`,
   "",
   `Call ${RELEASE_TOOL_NAME} once you have the result of an agent that ran on a remote host.`,
@@ -72,14 +72,22 @@ export function createAutomatic(deps: Pick<PickDeps, "clock" | "run" | "log" | "
     return repoKey !== null && isMapped(settings.values.projects, repoKey);
   }
 
-  /** The new agent's parent, when it is to be reminded. */
-  async function toRemind(paseo: PaseoApi, session: Session): Promise<string | null> {
-    const parent = session.labels[PARENT_LABEL];
-    if (session.reason !== "create" || parent === undefined || !unproven.has(parent)) return null;
-    // In a workspace of its own, somebody chose where it runs.
-    if (session.workspaceId === null || session.workspaceId !== unproven.get(parent)) return null;
-    // Paseo also says "create" when the user switches the provider of an agent, or opens a stored one.
-    return (await findAgent(paseo, session.agentId)).length === 0 ? parent : null;
+  /** Paseo also says "create" when the user switches the provider of an agent, or opens a stored one. */
+  async function isNew(paseo: PaseoApi, { reason, agentId }: Session): Promise<boolean> {
+    if (reason !== "create") return false;
+    try {
+      return (await findAgent(paseo, agentId)).length === 0;
+    } catch (error) {
+      deps.log?.(`could not tell whether an agent is new: ${errorText(error)}`);
+      return false;
+    }
+  }
+
+  /** The parent to remind when this is a new agent. In a workspace of its own, somebody chose where it runs. */
+  function toRemind({ labels, workspaceId }: Session): string | null {
+    const parent = labels[PARENT_LABEL];
+    if (parent === undefined || workspaceId === null) return null;
+    return unproven.get(parent) === workspaceId ? parent : null;
   }
 
   return {
@@ -95,31 +103,31 @@ export function createAutomatic(deps: Pick<PickDeps, "clock" | "run" | "log" | "
      */
     async open(session: Session, paseo: PaseoApi, signal: AbortSignal): Promise<string | null> {
       if (session.purpose !== "interactive" || session.background) return null;
+      // Whatever opens now, what was known about this agent no longer holds.
+      unproven.delete(session.agentId);
       const follows = canFollow(session);
-      if (!follows) unproven.delete(session.agentId);
-      if (!follows && !unproven.has(session.labels[PARENT_LABEL] ?? "")) return null;
+      if (!follows && toRemind(session) === null) return null;
       const stop = new AbortController();
       const both = AbortSignal.any([signal, stop.signal]);
       let on = false;
-      let parent: string | null = null;
+      let fresh = false;
       try {
-        const look = Promise.all([isOn(session.cwd, both), toRemind(paseo, session)]);
-        [on, parent] = await bounded(deps.clock, look, AUTOMATIC_TIMEOUT_MS, signal);
+        const look = Promise.all([isOn(session.cwd, both), isNew(paseo, session)]);
+        [on, fresh] = await bounded(deps.clock, look, AUTOMATIC_TIMEOUT_MS, signal);
       } catch (error) {
         deps.log?.(`could not tell whether automatic balancing applies to a session: ${errorText(error)}`);
       } finally {
         stop.abort();
       }
-      // Asked again: of two starts at once, only one is refused.
-      if (on && parent !== null && unproven.delete(parent)) {
+      // Asked only now: of two starts at once, one is refused, and the parent may have picked meanwhile.
+      const parent = toRemind(session);
+      if (on && fresh && parent !== null) {
+        unproven.delete(parent);
         deps.log?.(`automatic balancing: reminded agent ${parent} to call ${TOOL_NAME}`);
         throw new Error(REMINDER);
       }
-      if (!on || !follows) {
-        unproven.delete(session.agentId);
-        return null;
-      }
-      if (session.reason === "create") unproven.set(session.agentId, session.workspaceId);
+      if (!on || !follows) return null;
+      if (fresh) unproven.set(session.agentId, session.workspaceId);
       return INSTRUCTIONS;
     },
   };
