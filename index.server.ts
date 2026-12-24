@@ -1,6 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { ensureProbeWorkspace, runRemoteCommand } from "./server/load.ts";
-import { createStartJobs, readOverview } from "./server/panel.ts";
+import { createOverviewJobs, createStartJobs } from "./server/panel.ts";
 import { createPickHostTool, createReleaseHostTool } from "./server/pick-host.ts";
 import { createRecentPlacements } from "./server/recent.ts";
 import { createStartRecords, defaultRecordsDirectory } from "./server/records.ts";
@@ -35,10 +35,10 @@ export default function contribute(server: PluginServerContext) {
   });
   // The app panel. Only the start request starts anything, and the panel sends it on a press.
   const jobs = createStartJobs();
-  server.handle(overviewRpc, ({ workspaceId }, { paseo }) => {
+  const overviews = createOverviewJobs();
+  server.handle(overviewRpc, (input, { paseo }) => {
     void recovery.start(paseo);
-    // Within the 30 s the daemon gives a plugin request.
-    return readOverview({ ...deps, paseo }, workspaceId, AbortSignal.timeout(25_000));
+    return overviews.read({ ...deps, paseo }, input);
   });
   server.handle(startRpc, (input, { paseo }) => {
     void recovery.start(paseo);
@@ -48,5 +48,6 @@ export default function contribute(server: PluginServerContext) {
   return () => {
     recovery.stop();
     jobs.stop();
+    overviews.stop();
   };
 }

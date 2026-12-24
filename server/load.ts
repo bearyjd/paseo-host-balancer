@@ -13,10 +13,11 @@ import type {
   RemoteCommandResult,
   RemoteCommandRunner,
 } from "../shared/types.ts";
+import { errorText } from "../shared/redact.ts";
 
-/** Title that marks the one reused background workspace on each remote host. */
+/** Title of the one reused background workspace on each remote host. It is not what marks it. */
 export const PROBE_WORKSPACE_TITLE = "host-balancer probe";
-/** Also marks the probe workspace, so that it is still found after a rename. */
+/** Metadata key that marks the probe workspace. A title can be a user's own. */
 export const PROBE_METADATA_KEY = "host-balancer.probe";
 
 /** Wait between two terminal captures. */
@@ -50,7 +51,6 @@ class DeadlineError extends Error {
 }
 
 const ignore = () => {};
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** Settles with `work`, or rejects with the signal's reason as soon as the signal aborts. */
 function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -233,13 +233,7 @@ async function findOrCreateProbe(api: PaseoApi, path: MappedPath, signal: AbortS
     });
     // A list is not waited for after a cancel; a creation is, to keep the lock until it lands.
     const { entries, pageInfo } = await unlessAborted(listing, signal);
-    const probe = entries.find(
-      (entry) =>
-        !entry.archivingAt &&
-        (entry.title === PROBE_WORKSPACE_TITLE ||
-          entry.name === PROBE_WORKSPACE_TITLE ||
-          entry.metadata?.[PROBE_METADATA_KEY] !== undefined),
-    );
+    const probe = entries.find((entry) => !entry.archivingAt && entry.metadata?.[PROBE_METADATA_KEY] === 1);
     if (probe) return probe.id;
     cursor = pageInfo.hasMore ? (pageInfo.nextCursor ?? undefined) : undefined;
     if (!cursor) break;
@@ -257,8 +251,8 @@ async function findOrCreateProbe(api: PaseoApi, path: MappedPath, signal: AbortS
 }
 
 /**
- * See ProbeWorkspaceProvider. Looks for a workspace titled PROBE_WORKSPACE_TITLE, whatever its
- * directory, reading every page of the list with includeBackground set (the 0.22.1 types have it
+ * See ProbeWorkspaceProvider. Looks for a workspace with PROBE_METADATA_KEY in its metadata,
+ * whatever its title and directory, reading every page of the list with includeBackground set (the 0.22.1 types have it
  * both at the top level and in filter; which one a host honours is not verified, and without it
  * every call may create another workspace); otherwise creates a background "directory"
  * workspace at path (never "managed_directory"). Concurrent calls for one serverId must not

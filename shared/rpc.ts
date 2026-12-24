@@ -34,7 +34,8 @@ export type HostRow = z.infer<typeof hostRowSchema>;
 
 export const overviewRpc = defineRpc({
   name: "overview",
-  input: z.strictObject({ workspaceId: id }),
+  /** The same request id waits for the same read. */
+  input: z.strictObject({ requestId, workspaceId: id }),
   output: z.discriminatedUnion("ok", [
     z.object({
       ok: z.literal(true),
@@ -43,7 +44,8 @@ export const overviewRpc = defineRpc({
       picked: z.string().nullable(),
       reason: z.string(),
     }),
-    z.object({ ok: z.literal(false), error: z.string() }),
+    /** pending: the read is not finished, so ask again with the same request id. */
+    z.object({ ok: z.literal(false), error: z.string(), pending: z.boolean().optional() }),
   ]),
 });
 export type Overview = z.infer<typeof overviewRpc.output>;

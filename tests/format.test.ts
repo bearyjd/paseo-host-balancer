@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hostTitle, isProviderModel, loadLines, newRequestId, unknownStart } from "../client/format.ts";
-import { startRpc, type HostRow } from "../shared/rpc.ts";
+import {
+  finishedOverview,
+  hostTitle,
+  isProviderModel,
+  loadLines,
+  newRequestId,
+  unknownStart,
+} from "../client/format.ts";
+import { startRpc, type HostRow, type Overview } from "../shared/rpc.ts";
 
 const row: HostRow = {
   serverId: "srv",
@@ -45,4 +52,19 @@ test("the panel's request ids are accepted by the server", () => {
 test("a refused start request keeps its reason", () => {
   assert.match(unknownStart("prompt: too long"), /^The start request failed: prompt: too long\n.*no record/);
   assert.match(unknownStart(undefined), /^The plugin has no record/);
+});
+
+test("an unknown start is said to have no known outcome", () => {
+  assert.match(unknownStart(undefined), /outcome is no longer known.*may have been started.*every host/);
+  assert.doesNotMatch(unknownStart("prompt: too long"), /no longer known/);
+});
+
+test("an overview still being read is asked for again, unless nobody wants it", async () => {
+  const pending: Overview = { ok: false, error: "still reading the hosts", pending: true };
+  const done: Overview = { ok: false, error: "no" };
+  const answers = [pending, pending, done];
+  assert.equal(await finishedOverview(async () => answers.shift()!, () => true), done);
+  let asked = 0;
+  assert.equal(await finishedOverview(async () => (asked++, pending), () => false), pending);
+  assert.equal(asked, 1);
 });

@@ -37,6 +37,7 @@ import type {
   StartRecord,
   StepReport,
 } from "../shared/types.ts";
+import { errorText, redact } from "../shared/redact.ts";
 import { releaseClient } from "./load.ts";
 import { systemClock } from "./system.ts";
 
@@ -159,11 +160,8 @@ async function inTurn<T>(key: string, signal: AbortSignal, work: () => Promise<T
   }
 }
 
-/** Error text for a report. A git error may repeat a URL with a password or token in it. */
-export function describe(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
-  return text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/'"]*@/gi, "$1");
-}
+/** Error text for a report. A git or connection error may repeat a URL with a password or token in it. */
+export const describe = errorText;
 
 async function step<T>(
   clock: Clock,
@@ -655,7 +653,8 @@ export async function archiveCreated(
       report.archived.push(resource);
       if (result.directoryLeftBehind) {
         const { id, serverId } = resource;
-        (report.leftBehind ??= []).push({ id, serverId, ...result.directoryLeftBehind });
+        const { path, reason } = result.directoryLeftBehind;
+        (report.leftBehind ??= []).push({ id, serverId, path: redact(path), reason: redact(reason) });
       }
     } catch (error) {
       report.failed.push({ ...resource, error: describe(error) });

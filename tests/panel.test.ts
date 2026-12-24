@@ -3,12 +3,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ensureProbeWorkspace, runRemoteCommand } from "../server/load.ts";
-import { createStartJobs, readOverview, startOnBestHost } from "../server/panel.ts";
+import {
+  createOverviewJobs,
+  createStartJobs,
+  OVERVIEW_LIMIT_MS,
+  readOverview,
+  startOnBestHost,
+} from "../server/panel.ts";
 import type { PickDeps } from "../server/pick-host.ts";
 import { createRecentPlacements } from "../server/recent.ts";
 import { systemClock } from "../server/system.ts";
 import { startRpc } from "../shared/rpc.ts";
-import { createSettingsSchema } from "../shared/settings.ts";
+import { createSettingsSchema, MAX_PROBE_DEADLINE_MS } from "../shared/settings.ts";
 import type { PaseoApi } from "../shared/types.ts";
 
 const HEAD = "a".repeat(40);
@@ -63,6 +69,7 @@ function harness(options: Options = {}) {
         workspaces.set(id, {
           id,
           title: request.title,
+          metadata: request.metadata,
           workspaceDirectory: `/trees/${request.source.worktreeSlug ?? "probe"}`,
         });
         return { id, agents: { create: createAgent("remote", id) } };
@@ -333,4 +340,95 @@ test("a start takes no path and needs a provider and model", () => {
   assert.equal(startRpc.input.safeParse(press({ cwd: "/etc" })).success, false);
   assert.equal(startRpc.input.safeParse(press({ provider: "claude" })).success, false);
   assert.equal(startRpc.input.safeParse(press({ prompt: "  " })).success, false);
+});
+
+/** A clock whose waits pass 200 times faster, so that the real limits can be run into. */
+const fastClock = { now: systemClock.now, sleep: (ms: number, s?: AbortSignal) => systemClock.sleep(ms / 200, s) };
+
+test("the longest probe deadline fits inside the overview's limit", async () => {
+  assert.ok(OVERVIEW_LIMIT_MS > MAX_PROBE_DEADLINE_MS);
+  const h = harness({ unreachable: true, probeDeadlineMs: MAX_PROBE_DEADLINE_MS });
+  const overview = await readOverview({ ...h.deps, clock: fastClock }, "wks_panel", signal());
+
+  assert.ok(overview.ok, overview.ok ? "" : overview.error);
+  assert.match(overview.hosts.find((host) => host.name === "tower")!.reason!, /no reading within 60 s/);
+});
+
+test("an overview slower than one request is finished by asking again", async () => {
+  const h = harness({ unreachable: true, probeDeadlineMs: 150 });
+  const jobs = createOverviewJobs({ waitMs: 20 });
+  const input = { requestId: "overview-0001", workspaceId: "wks_panel" };
+  const first = await jobs.read(h.deps, input);
+  assert.deepEqual(first, { ok: false, error: "still reading the hosts", pending: true });
+
+  let overview = await jobs.read(h.deps, input);
+  while (!overview.ok && overview.pending) overview = await jobs.read(h.deps, input);
+  assert.ok(overview.ok, overview.ok ? "" : overview.error);
+  assert.equal(h.clients.opened, 1, "one read, however often it is asked for");
+  // Delivered, so the same id reads again.
+  await jobs.read(h.deps, input);
+  assert.equal(h.clients.opened, 2);
+  jobs.stop();
+});
+
+test("an overview nobody comes back for is dropped", async () => {
+  const h = harness({ unreachable: true, probeDeadlineMs: 50 });
+  const jobs = createOverviewJobs({ waitMs: 1, keepMs: 1 });
+  const input = { requestId: "overview-0002", workspaceId: "wks_panel" };
+  await jobs.read(h.deps, input);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await jobs.read(h.deps, input);
+  assert.equal(h.clients.opened, 2);
+  jobs.stop();
+});
+
+test("a lookup the daemon never answers ends at the overview's limit", { timeout: 5000 }, async () => {
+  const h = harness();
+  let answer = (_: object) => {};
+  const paseo = {
+    ...h.deps.paseo,
+    workspaces: { ref: () => ({ refresh: () => new Promise((resolve) => (answer = resolve)) }) },
+  } as unknown as PaseoApi;
+  const overview = await readOverview({ ...h.deps, paseo }, "wks_panel", signal(), 20);
+
+  assert.deepEqual(overview, { ok: false, error: "reading the hosts took too long" });
+  // An answer that comes too late starts no probe.
+  answer({ workspaceDirectory: "/home/me/repo" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(h.clients.opened, 0);
+});
+
+test("stopping the plugin ends an overview that is still being read", { timeout: 5000 }, async () => {
+  const h = harness({ unreachable: true, probeDeadlineMs: MAX_PROBE_DEADLINE_MS });
+  const jobs = createOverviewJobs({ waitMs: 20 });
+  const input = { requestId: "overview-0003", workspaceId: "wks_panel" };
+  await jobs.read(h.deps, input);
+  jobs.stop();
+
+  assert.deepEqual(await jobs.read(h.deps, input), { ok: false, error: "reading the hosts took too long" });
+});
+
+test("a secret in the host connection's error does not reach the panel", async () => {
+  const h = harness();
+  h.deps.paseo.workspaces.ref = () => {
+    throw new Error("cannot open tcp://tower:6767?password=hunter2");
+  };
+  const overview = await readOverview(h.deps, "wks_panel", signal());
+  const start = await startOnBestHost(h.deps, press(), signal());
+
+  assert.match(JSON.stringify([overview, start]), /redacted/);
+  assert.doesNotMatch(JSON.stringify([overview, start]), /hunter2/);
+});
+
+test("a start pushed out by newer ones has no known outcome", async () => {
+  const h = harness();
+  const jobs = createStartJobs();
+  for (let i = 0; i <= 50; i += 1) {
+    const requestId = `request-${String(i).padStart(4, "0")}`;
+    jobs.start(h.deps, press({ requestId }));
+    await settled(jobs, requestId);
+  }
+
+  assert.deepEqual(jobs.status("request-0000"), { state: "unknown" });
+  assert.equal(jobs.status("request-0001").state, "done");
 });

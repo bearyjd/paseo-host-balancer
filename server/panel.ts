@@ -1,9 +1,11 @@
 // The server half of the app panel: the load of every host, and the "start on best host" button.
 // Both use the same choosing and placing code as the pick_host tool. Tests: tests/panel.test.ts
+import { errorText } from "../shared/redact.ts";
+import { MAX_PROBE_DEADLINE_MS } from "../shared/settings.ts";
 import type { Deps, HostRef, PlacementResult } from "../shared/types.ts";
 import type { HostRow, Overview, StartResult, StartStatus } from "../shared/rpc.ts";
 import { decideHost, failureText, recheckSafety, type PickDeps } from "./pick-host.ts";
-import { placeLocal, placeRemote } from "./place.ts";
+import { bounded, placeLocal, placeRemote } from "./place.ts";
 import { costOf } from "./score.ts";
 
 type PanelDeps = PickDeps & Pick<Deps, "paseo">;
@@ -12,8 +14,13 @@ type PanelDeps = PickDeps & Pick<Deps, "paseo">;
 const KEPT_JOBS = 50;
 /** Longer than a fetch, a worktree and an agent creation together. */
 const START_DEADLINE_MS = 6 * 60_000;
+/** Longer than any probe deadline, with time for the settings, the workspace, the hosts and git. */
+export const OVERVIEW_LIMIT_MS = MAX_PROBE_DEADLINE_MS + 30_000;
+/** How long one overview request waits for its read. The daemon gives a plugin request 30 s. */
+const OVERVIEW_WAIT_MS = 20_000;
+/** A finished read that the panel did not come back for is dropped after this. */
+const OVERVIEW_KEEP_MS = 60_000;
 
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const hostName = (host: HostRef) => (host.isLocal ? "the local host" : host.label || host.serverId);
 
 /** The directory of a workspace, from the daemon. The panel never sends a path. */
@@ -29,8 +36,28 @@ async function readSettings(deps: PanelDeps) {
   return settings.values;
 }
 
-/** Every host with its load or the reason it has none. Starts nothing and records no placement. */
-export async function readOverview(deps: PanelDeps, workspaceId: string, signal: AbortSignal): Promise<Overview> {
+/**
+ * Every host with its load or the reason it has none. Starts nothing and records no placement.
+ * Ends at limitMs even when the daemon never answers, and never throws.
+ */
+export async function readOverview(
+  deps: PanelDeps,
+  workspaceId: string,
+  signal: AbortSignal,
+  limitMs = OVERVIEW_LIMIT_MS,
+): Promise<Overview> {
+  const over = new AbortController();
+  const work = overviewOf(deps, workspaceId, AbortSignal.any([signal, over.signal]));
+  try {
+    return await bounded(deps.clock, work, limitMs, signal);
+  } catch {
+    return { ok: false, error: "reading the hosts took too long" };
+  } finally {
+    over.abort();
+  }
+}
+
+async function overviewOf(deps: PanelDeps, workspaceId: string, signal: AbortSignal): Promise<Overview> {
   try {
     const settings = await readSettings(deps);
     const cwd = await workspaceDirectory(deps, workspaceId);
@@ -71,6 +98,43 @@ export async function readOverview(deps: PanelDeps, workspaceId: string, signal:
   } catch (error) {
     return { ok: false, error: signal.aborted ? "reading the hosts took too long" : errorText(error) };
   }
+}
+
+/**
+ * Runs each overview outside the requests that ask for it, because reading the hosts may take
+ * longer than the daemon gives one request. Asking again with the same request id waits for the
+ * same read.
+ */
+export function createOverviewJobs(options: { waitMs?: number; keepMs?: number } = {}) {
+  const { waitMs = OVERVIEW_WAIT_MS, keepMs = OVERVIEW_KEEP_MS } = options;
+  const jobs = new Map<string, Promise<Overview>>();
+  const stopped = new AbortController();
+  const pending: Overview = { ok: false, error: "still reading the hosts", pending: true };
+
+  return {
+    async read(deps: PanelDeps, input: { requestId: string; workspaceId: string }): Promise<Overview> {
+      const { requestId, workspaceId } = input;
+      let job = jobs.get(requestId);
+      if (!job) {
+        job = readOverview(deps, workspaceId, stopped.signal);
+        jobs.set(requestId, job);
+        void job.then(() => setTimeout(() => jobs.delete(requestId), keepMs).unref());
+      }
+      const waited = new AbortController();
+      const later = deps.clock.sleep(waitMs, waited.signal).then(
+        () => pending,
+        () => pending,
+      );
+      const overview = await Promise.race([job, later]);
+      waited.abort();
+      if (overview !== pending) jobs.delete(requestId);
+      return overview;
+    },
+    /** Cancels what is still being read. */
+    stop() {
+      stopped.abort(new Error("the plugin is stopping"));
+    },
+  };
 }
 
 export interface StartInput {

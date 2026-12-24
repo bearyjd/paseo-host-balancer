@@ -889,6 +889,22 @@ test("a directory the host left behind is reported", async () => {
   assert.ok(lines.some((line) => line.startsWith("directory left behind") && line.includes("/trees/hb-1")));
 });
 
+test("a secret in why a directory was left behind is in neither the report nor the log", async () => {
+  const lines: string[] = [];
+  const h = harness({
+    verifyLines: [],
+    archive: () => ({
+      archivedAt: "now",
+      error: null,
+      directoryLeftBehind: { path: "/trees/hb-1", reason: "token=hunter2 expired" },
+    }),
+  });
+  h.deps.log = (line) => lines.push(line);
+  const result = failed(await placeRemote(h.deps, input, signal()));
+  assert.deepEqual(result.cleanup.leftBehind?.map((r) => r.reason), ["token=[redacted] expired"]);
+  assert.doesNotMatch(JSON.stringify(result) + lines.join(), /hunter2/);
+});
+
 test("the answer does not wait for the client to be disposed", { timeout: 5000 }, async () => {
   const h = harness({ at: (p) => (p === "dispose remote" ? new Promise(() => {}) : undefined) });
   // The cleanup limit never passes, so only an answer that does not wait for it arrives.

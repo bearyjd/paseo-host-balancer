@@ -3,7 +3,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ensureProbeWorkspace, runRemoteCommand } from "../server/load.ts";
-import { createPickHostTool, createReleaseHostTool, type PickDeps, type PickResult } from "../server/pick-host.ts";
+import {
+  createPickHostTool,
+  createReleaseHostTool,
+  LIST_HOSTS_TIMEOUT_MS,
+  type PickDeps,
+  type PickResult,
+} from "../server/pick-host.ts";
 import { createRecentPlacements } from "../server/recent.ts";
 import { createRecovery } from "../server/recover.ts";
 import { systemClock } from "../server/system.ts";
@@ -47,6 +53,8 @@ interface Options {
   /** Commit the new worktree reports. */
   worktreeHead?: string;
   invalidSettings?: boolean;
+  /** Stands in for the listing's own limit, so that a test need not wait for it. */
+  listLimitMs?: number;
   /** Runs at every point a call reaches. May delay, throw or abort. */
   at?: (point: string) => unknown;
 }
@@ -183,7 +191,11 @@ function harness(options: Options = {}) {
       },
     },
     recent: createRecentPlacements(systemClock),
-    clock: systemClock,
+    clock: {
+      now: systemClock.now,
+      sleep: (ms, signal) =>
+        systemClock.sleep(ms === LIST_HOSTS_TIMEOUT_MS ? (options.listLimitMs ?? ms) : ms, signal),
+    },
     run: async (command, args) => {
       if (command === "git") return git([...args]);
       await at("local load");
@@ -624,4 +636,35 @@ test("a workspace handed to a caller has no record left, and a later run of the 
   await createRecovery({ records: h.deps.records, clock: later }).start(h.paseo);
   assert.deepEqual(h.worktreesLeft(), [target.workspaceId]);
   assert.equal(h.log.filter((point) => point === "archive").length, 0);
+});
+
+test("no answer of a failed connection or host listing carries its password", async () => {
+  const fail = (point: string) => (at: string) => {
+    if (at.startsWith(point)) throw new Error("cannot open tcp://tower:6767?password=hunter2");
+  };
+  for (const point of ["hosts", "connect"]) {
+    const h = harness({ ...busyLocal, at: fail(point) });
+    const { output, text } = await h.call();
+    assert.match(JSON.stringify(output), /redacted/, point);
+    assert.doesNotMatch(JSON.stringify([output, text, h.lines]), /hunter2/, point);
+    const released = await h.release({ serverId: "srv-remote", workspaceId: "wks_x" });
+    assert.doesNotMatch(released.text + h.lines.join(), /hunter2/, point);
+  }
+});
+
+test("the answer names no permissive mode and leaves the mode to the user", async () => {
+  for (const options of [busyLocal, {}]) {
+    const { text } = await harness(options).call();
+    assert.match(text, /may stop at an approval.*The mode is the user's choice/);
+    assert.doesNotMatch(text, /\bauto\b|full-access/);
+  }
+});
+
+test("listing hosts that never answers ends at its own limit", { timeout: 5000 }, async () => {
+  const h = harness({ listLimitMs: 20, at: (point) => (point === "hosts" ? never() : undefined) });
+  const { output, text } = await h.call();
+  assert.equal(output.isError, true);
+  assert.match(text, /listing the hosts failed: no answer within/);
+  const released = await h.release({ serverId: "srv-remote", workspaceId: "wks_x" });
+  assert.match(released.text, /Nothing was archived: listing the hosts failed/);
 });
