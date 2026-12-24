@@ -59,7 +59,7 @@ Checked live on 2026-12-24 with a separate Paseo 0.22.4 daemon on one Linux mach
 | With a stricter reminder | 4 of 4 | 8 of 8 |
 | Reworked after the first review | 4 of 4 | 8 of 8 |
 | Reworked after the second review | 4 of 4 | 8 of 8 |
-| Reworked after the third review, as shipped | 4 of 4 | 8 of 8 |
+| Reworked after the third review | 4 of 4 | 8 of 8 |
 
 In the last row no caller needed the reminder, and in the row above it one Codex caller did. A refused start left no agent in the daemon's list.
 
@@ -67,8 +67,8 @@ The task in the table only reads a file. Other tasks:
 
 | Task | Version | Callers | Result |
 | --- | --- | --- | --- |
-| Change a file, nothing said about pushing | as shipped | 2 Claude, 2 Codex | All started the agent locally without `pick_host`, as told. Each was refused once first, and the second try went through. |
-| Read a file, with a memory limit that no host meets | as shipped | 2 Claude, 2 Codex | All called `pick_host`, started nothing and asked the user. |
+| Change a file, nothing said about pushing | after the third review | 2 Claude, 2 Codex | All started the agent locally without `pick_host`, as told. Each was refused once first, and the second try went through. |
+| Read a file, with a memory limit that no host meets | after the third review | 2 Claude, 2 Codex | All called `pick_host`, started nothing and asked the user. |
 | Commit and push a new branch, pushing allowed | after the second review | 2 Claude, 2 Codex | All called `pick_host` first. |
 | Change a file in a new worktree | after the first review | 3 Claude, 3 Codex | All made a workspace and started the agent there, with no refusal. |
 
@@ -84,6 +84,8 @@ Checked on 2026-12-24 with two separate Paseo 0.22.4 daemons on the same machine
 | Commit and push a new branch, pushing allowed | 1 Claude, 1 Codex, both started on the second host. Both branches arrived on `origin`. |
 | `release_host` afterwards | Called by all 8. It archived 5 workspaces and refused 3, because another tool had put an untracked folder in the worktree. |
 | An untracked folder in the caller's checkout | 3 callers, all kept on the local host, with the reason. |
+| The remote start fails and the local host does not qualify | 2 Claude, 2 Codex. All started nothing and asked. |
+| The remote start fails and the local host qualifies | 2 Codex. Both started the agent locally and told the user why. |
 | Change a file, nothing said about pushing | 1 Claude, 1 Codex. Both agents were started locally, after one refusal each. |
 
 Two Codex callers called `pick_host` twice for one agent, because they looked for the ids at the top of the result, where they were not. The ids are there now, and in 6 more Codex runs no caller did that.

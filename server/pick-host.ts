@@ -272,9 +272,14 @@ export function failureText(placement: Extract<PrepareResult, { ok: false }>): s
     .join("\n");
 }
 
-/** Added when the picked remote host fell through. INSTRUCTIONS in automatic.ts names "no host qualifies". */
-const NO_HOST_LEFT =
-  "Now no host qualifies: this host was ruled out before. Do not start the agent here unless the user agrees.";
+/** What holds for the other hosts when the picked remote one fell through. INSTRUCTIONS in automatic.ts names NOT_HERE. */
+const NOT_HERE = "do not start the agent on this host";
+function othersText({ chosen, ranked }: Choice): string {
+  if (ranked.some(({ host }) => host.isLocal)) return "This host qualifies as well.";
+  const others = ranked.filter((scored) => scored !== chosen).map(({ host }) => hostName(host));
+  const also = others.length > 0 ? ` ${others.join(", ")} qualified as well.` : "";
+  return `This host does not qualify, so ${NOT_HERE}: tell the user why, and ask.${also}`;
+}
 
 /** Never throws: every failure is a result with ok false, and nothing falls back to the local host. */
 export async function pickHost(
@@ -289,7 +294,7 @@ export async function pickHost(
   const { dryRun } = input;
   let chosenAt: number | null = null;
   let release = () => {};
-  let localRuledOut = false;
+  let made: Choice | null = null;
 
   const finish = (
     ok: boolean,
@@ -322,7 +327,7 @@ export async function pickHost(
     chosenAt = clock.now();
     const { choice, safety, target } = decision;
     if (!choice.chosen) return finish(false, choice.reason, choice);
-    localRuledOut = !choice.ranked.some(({ host }) => host.isLocal);
+    made = choice;
 
     const { host } = choice.chosen;
     const costs = `Costs, lowest wins: ${describeRanked(choice)}.`;
@@ -363,10 +368,10 @@ export async function pickHost(
     if (!placement.ok) {
       release();
       const message = [
-        `Nothing was started. ${hostName(host)} was picked, and there is no fallback to another host.`,
+        `Nothing was started. ${hostName(host)} was picked, and pick_host does not try another host by itself.`,
         choice.reason,
         failureText(placement),
-        ...(localRuledOut ? [NO_HOST_LEFT] : []),
+        othersText(choice),
       ];
       return finish(false, message.join("\n"), choice, placement);
     }
@@ -388,7 +393,7 @@ export async function pickHost(
   } catch (error) {
     release();
     const why = signal.aborted ? "the call was cancelled" : errorText(error);
-    return finish(false, [`Nothing was started: ${why}.`, ...(localRuledOut ? [NO_HOST_LEFT] : [])].join("\n"));
+    return finish(false, [`Nothing was started: ${why}.`, ...(made ? [made.reason, othersText(made)] : [])].join("\n"));
   }
 }
 

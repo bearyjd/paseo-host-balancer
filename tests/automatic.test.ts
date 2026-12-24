@@ -237,6 +237,12 @@ test("only the start of a new agent in its parent's own workspace is refused", a
   assert.equal(await open(plain), null);
 });
 
+test("a parent in no workspace is not refused", async () => {
+  const { open } = opener(harness());
+  await open(session({ workspaceId: null }));
+  assert.equal(await open(child("parent", { workspaceId: null })), INSTRUCTIONS);
+});
+
 test("nothing is refused for another repository, or once the setting is off", async () => {
   const h = harness();
   const { open } = opener(h);
