@@ -343,7 +343,7 @@ test("when the chosen host fails in preparation, no other host is used", async (
   const { ok, text } = await h.start("tool");
 
   assert.equal(ok, false);
-  assert.match(text, /"cedar" was picked, and there is no fallback/);
+  assert.match(text, /"cedar" was picked, and pick_host does not try another host/);
   assert.deepEqual(h.worktrees(), []);
 });
 

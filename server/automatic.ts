@@ -25,7 +25,7 @@ export const INSTRUCTIONS = [
   "- The agent is to run in a workspace or worktree that you or the user chose or made for it, or in another repository.",
   "- The work needs something only this machine or this checkout has, such as a running program, a device or a file git ignores.",
   "- The result is changed files or commits that the user will want here, and the user has not said that pushing a branch is fine. On another host they stay there.",
-  `- ${TOOL_NAME} failed. Then start the agent in the normal way and tell the user why it failed. But if it says that no host qualifies, start nothing: tell the user why, and ask.`,
+  `- ${TOOL_NAME} failed. Then start the agent in the normal way and tell the user why it failed. But if it says that no host qualifies, or not to start the agent on this host, start nothing: tell the user why, and ask.`,
   "",
   `Call ${RELEASE_TOOL_NAME} once you have the result of an agent that ran on a remote host.`,
   "None of this is a reason to start more agents than the work needs.",
