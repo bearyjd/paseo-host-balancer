@@ -57,7 +57,7 @@ Smaller findings from the review of the 0.2.0 safety changes are listed on [pull
 
 ## 0.2.0 live run
 
-Run at `e4e4ec8`. The start, the interrupted start, the overview and the leftover-agent check were run at `e3826a0`, which changes only the leftover cleanup and what a failed start reports. The failed start and the second reload were run at `36704d0`, which changes only docs. Paseo 0.22.1 on Linux hosts, with the plugin in a throwaway Paseo home on the local host. The **local host** has 20 CPUs, was busy (`load1` 7 to 34) and had its swap full. The **remote host** has 8 CPUs and was mostly idle. A temporary **second remote** with 2 CPUs was reached through an SSH tunnel and deleted afterwards. **Settings:** `localPreference` and `recentPlacementLoad` were both 0, to make the remote host win, except where a row says otherwise.
+Run at `e4e4ec8`. The start, the interrupted start, the overview and the leftover-agent check were run at `e3826a0`, which changes only the leftover cleanup and what a failed start reports. The failed start and the second reload were run at `36704d0`, which differs from `e3826a0` only in docs. Paseo 0.22.1 on Linux hosts, with the plugin in a throwaway Paseo home on the local host. The **local host** has 20 CPUs, was busy (`load1` 7 to 34) and had its swap full. The **remote host** has 8 CPUs and was mostly idle. A temporary **second remote** with 2 CPUs was reached through an SSH tunnel and deleted afterwards. **Settings:** `localPreference` and `recentPlacementLoad` were both 0, to make the remote host win, except where a row says otherwise.
 
 | Check | Result |
 | --- | --- |
@@ -72,8 +72,9 @@ Run at `e4e4ec8`. The start, the interrupted start, the overview and the leftove
 | Claude and Codex as callers, only `localPreference` lowered | Each called `pick_host`, `create_agent` and `release_host`. The prompt named the three tools, the model and the mode. The Claude caller ran in its default mode, with a script answering its approval prompts; the Codex caller ran in `auto-review`. The Claude agent on the remote host reported the local HEAD, and the workspace was archived. One run each. |
 | Web app panel | Load, memory and swap matched SSH. One press started an agent on the remote host in 4.4 s. |
 | Plugin reloaded during a start from the panel | The panel said the outcome is no longer known and to check every host. The start failed, and could neither archive its remote worktree nor delete its `hb-base-...` branch. It kept its record. Both were then removed by hand. |
-| Plugin reloaded again, during a start sent over the plugin's RPC | The workspace was again left at first. The reloaded plugin, after one overview request, archived it 8 to 9 minutes after the start and removed the record. |
-| A start with a provider that does not exist | It failed at the agent step, after the remote worktree was made, and named the step. The workspace was archived in the same call, and no record was left. |
+| Plugin reloaded again, while the remote workspace was being made and before an agent was asked for, in a start sent over the plugin's RPC | The workspace was again left at first. The reloaded plugin, after one overview request, archived it 8 to 9 minutes after the start and removed the record. The `hb-base-...` branch stayed. One run. |
+| A start with a provider that does not exist, sent over the plugin's RPC | It failed at the agent step, after the remote worktree was made, and named the step. The workspace was archived in the same call, and no record was left. One run. |
+| A dry run by a Claude agent, at `36704d0` in a normal installation, from a checkout with untracked files and behind its upstream | It named the local host, gave both reasons for skipping the remote one, and answered that nothing was prepared. One run. |
 | Daemon killed while a remote workspace was being made, twice | After a restart and one overview request, the plugin archived the workspace 8 to 9 minutes after the start. In the second run the start's record was set aside during another kill test and put back unchanged before the last restart. |
 | A leftover record whose workspace holds an agent, idle and then archived | Left alone both times, and logged. The record was written by hand, because the kill aimed at that step came after the start had finished. |
 
@@ -198,7 +199,7 @@ On either version, unless noted:
 - The desktop and mobile apps. The panel was driven in the web app in a headless Chromium.
 - On 0.2.0, a start from the panel that chooses the local host, and a hostile branch or tag on `origin` with a live daemon (temporary repositories only).
 - The panel with an unreachable host or an over-long prompt, and pressing Start in a dirty workspace: not on 0.2.0, nor on the tested 0.1.0 commit.
-- On 0.2.0: a dry run, concurrent remote starts, and a restart of the remote daemon during a start.
+- On 0.2.0: a dry run that would choose a remote host, concurrent remote starts, and a restart of the remote daemon during a start.
 - Long parallel builds started through the plugin.
 
 ## Speed
