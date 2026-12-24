@@ -112,22 +112,54 @@ const CHECKOUT_SCRIPT = [
 ].join("\n");
 
 const BASE_PREFIX = "hb-base-";
+/** What the script below prints when it makes no base branch, and what that means. */
+const NO_BASE: Record<string, string> = {
+  "HB-NOT-ON-ORIGIN":
+    "no branch on origin has your commit, as that host sees it; the branch may have been force-pushed or deleted. " +
+    "Run git fetch in your checkout and compare",
+  "HB-SHALLOW":
+    "the mapped checkout on that host is a shallow clone in which no branch of origin reaches your commit; " +
+    "run git fetch --unshallow in it, and if that does not help, check that your commit is still on origin",
+};
+/** git without what a checkout can add to or change in history, and without fetching a missing commit. */
+const PLAIN_GIT =
+  "GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= GIT_GRAFT_FILE=/dev/null git --no-replace-objects";
 
 /**
  * The branch a worktree is cut from, and the scripts that make and delete it. Paseo takes a name as
  * a branch, remote-tracking branch or tag before it takes it as a commit, and anyone who can push
  * to origin chooses those names. So it is given a branch made here, under a name nobody could have
  * pushed, by its full ref, which Paseo looks up as exactly that. Only hex goes into the scripts.
+ *
+ * It is made only when a branch of origin, as last fetched, has the commit. The checkout can still
+ * hold a commit that a force push has since removed from origin. Any branch will do: a branch name
+ * is not safe to put in a script.
  */
 function baseBranch(head: string) {
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) throw new Error("HEAD is not a full commit id");
   const ref = `refs/heads/${BASE_PREFIX}${randomBytes(16).toString("hex")}`;
   return {
     ref,
-    // The empty old value: only a new ref is made.
     create: [
+      // Not the symbolic refs, such as origin/HEAD: one can point at a local branch, and a fetch keeps it.
+      `tips=$(${PLAIN_GIT} for-each-ref --format='%(if)%(symref)%(then)%(else)^%(objectname)%(end)' refs/remotes/origin/)`,
+      // Prints nothing when a branch of origin has the commit. One walk, however many branches there are.
+      `missing=$(printf '%s\\n' ${head} $tips | ${PLAIN_GIT} rev-list -n 1 --stdin)`,
+      "failed=$?",
+      // That walk goes by commit dates, and a wrong clock can make it miss a branch. This one is exact, but slow.
+      'if [ $failed -eq 0 ] && [ -n "$missing" ]; then',
+      `on=$(${PLAIN_GIT} for-each-ref --contains ${head} --format='%(if)%(symref)%(then)%(else)%(refname)%(end)' refs/remotes/origin/)`,
+      "failed=$?",
+      '[ -z "$on" ] || missing=',
+      "fi",
+      'if [ $failed -eq 0 ] && [ -z "$missing" ]; then',
+      // The empty old value: only a new ref is made.
       `git update-ref --no-deref ${ref} ${head} '' &&`,
       `[ "$(git for-each-ref --format='%(refname) %(objectname)' ${ref})" = '${ref} ${head}' ]`,
+      'elif [ "$(git rev-parse --is-shallow-repository)" = true ]; then echo HB-SHALLOW',
+      // It also fails for a commit that is not here, which then was not on origin to fetch.
+      `elif [ $failed -eq 0 ] || ! ${PLAIN_GIT} cat-file -e ${head}; then echo HB-NOT-ON-ORIGIN`,
+      "else false; fi",
     ].join("\n"),
     // Deleted only while it still points where it was put.
     drop: [
@@ -556,13 +588,15 @@ async function prepareOn(
   signal.throwIfAborted();
   // Around the command that makes it too: a lost answer may still have made it.
   try {
-    await step(clock, ledger.steps, "base", () =>
-      remoteCommand(
+    await step(clock, ledger.steps, "base", async () => {
+      const lines = await remoteCommand(
         probeId,
         { name: "host-balancer base", script: base.create, cwd: target.path },
         VERIFY_DEADLINE_MS,
-      ),
-    );
+      );
+      const refused = lines.map((line) => NO_BASE[line.trim()]).find(Boolean);
+      if (refused) throw new Error(refused);
+    });
     workspace = await step(clock, ledger.steps, "worktree", async () => {
       const id = `wks_${randomBytes(8).toString("hex")}`;
       const unique = `${WORKTREE_PREFIX}${randomBytes(6).toString("hex")}`;
@@ -627,10 +661,10 @@ async function prepareOn(
 }
 
 /**
- * A check of the mapped checkout, the fetch (when fetchFirst), then a new worktree workspace at the
- * pushed commit repo.head, made from the mapped checkout on a branch of its own (cut from a
- * temporary base branch, then given origin's repo.branch as its base), then a fixed `git rev-parse HEAD` in it, which must equal
- * repo.head. Never uses the existing checkout as the agent's workspace. Without
+ * A check of the mapped checkout, the fetch (when fetchFirst), a check that a branch of origin has
+ * repo.head, then a new worktree workspace at that commit, made from the mapped checkout on a branch
+ * of its own (cut from a temporary base branch, then given origin's repo.branch as its base), then a
+ * fixed `git rev-parse HEAD` in it, which must equal repo.head. Never uses the existing checkout as the agent's workspace. Without
  * fetchFirst the create fails when the checkout does not have the commit yet. Starts no agent, so
  * it also serves a tool that only picks a host.
  */
