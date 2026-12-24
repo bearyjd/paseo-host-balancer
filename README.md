@@ -35,7 +35,7 @@ Type the task, a `provider/model` and optionally a mode, then press **Start on b
 
 The load is read when the panel opens and when you press **Refresh**. A read that takes longer than one request may is asked for again until it is done, and gives up after 90 s. Listing the connected hosts has its own limit of 10 s, in the panel and in both tools.
 
-The plugin keeps the outcome of the last 50 finished starts. For an older one, or after a plugin reload, the panel says that the outcome is no longer known.
+The plugin keeps the outcome of the last 50 finished starts. For an older one, or one that was still running when the plugin reloaded, the panel says that the outcome is no longer known, and says it again when reopened until you press the button again. Restarting or reloading the app itself forgets a running start without saying so.
 
 ## The `pick_host` tool
 
