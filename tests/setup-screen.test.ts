@@ -17,7 +17,7 @@ const { outputText } = ts.transpileModule(readFileSync(new URL("../client/SetupS
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-async function openScreen(projects: object, suggestions: RepoSuggestion[] = []) {
+async function openScreen(projects: object, suggestions: RepoSuggestion[] = [], answer: Record<string, () => object> = {}) {
   const cells: any[] = [];
   let cursor = 0;
   let tree: any;
@@ -51,7 +51,9 @@ async function openScreen(projects: object, suggestions: RepoSuggestion[] = []) 
     "@getpaseo/plugin": { settingsRpc: () => ({ read: "read", write: "write" }) },
     "@getpaseo/plugin/client": {
       useRpc: (contract: unknown) => async (input: unknown) =>
-        contract === rpc.findReposRpc ? { ok: true, suggestions, skipped: [] } : answers[contract as string]!(input),
+        contract === rpc.findReposRpc
+          ? (answer.find?.() ?? { ok: true, suggestions, skipped: [] })
+          : (answer[contract as string]?.() ?? answers[contract as string]!(input)),
     },
     "@getpaseo/plugin/client/ui": {
       SettingsAction: "Action",
@@ -84,9 +86,13 @@ async function openScreen(projects: object, suggestions: RepoSuggestion[] = []) 
   await later();
 
   return {
-    writes: writes as { projects: BalancerSettings["projects"] }[],
+    writes: writes as BalancerSettings[],
     rows,
     later,
+    render,
+    toggle: () => all(tree).find(({ type }) => type === "Switch")?.props,
+    text: (testID: string) =>
+      [all(tree).find(({ props }) => props.testID === testID)?.props.children].flat().join(""),
     row: (action: string, hint = "") =>
       rows().find((props) => props.actionLabel === action && (props.hint ?? "").includes(hint)),
     async press(action: string, hint = "") {
@@ -138,6 +144,60 @@ test("two presses in one frame save once", async () => {
   const hints = screen.rows().map(({ hint }) => hint);
   assert.ok(hints.includes("/srv/a. Already added."));
   assert.ok(hints.includes("/srv/b. Not added: this host has /srv/a for it."));
+});
+
+test("the switch saves what was pressed, and is disabled while it saves", async () => {
+  const screen = await openScreen(two);
+  assert.equal(screen.toggle().value, false);
+  screen.toggle().onValueChange(true);
+  screen.render();
+  assert.equal(screen.toggle().disabled, true);
+  await screen.later();
+  assert.equal(screen.writes[0]!.automatic, true);
+  assert.equal(screen.toggle().value, true);
+  assert.equal(screen.toggle().disabled, false);
+});
+
+test("a conflict is said, disarms a removal, and is gone after the next save", async () => {
+  let conflict = true;
+  const answer = { write: () => (conflict ? { status: "conflict", error: "stale" } : undefined!) };
+  const screen = await openScreen(two, [], answer);
+  await screen.press("Remove", "/srv/a");
+  screen.toggle().onValueChange(true);
+  await screen.later();
+  assert.match(screen.text("hb-setup-message"), /changed elsewhere, so nothing was saved/);
+  assert.equal(screen.row("Confirm remove"), undefined);
+
+  conflict = false;
+  screen.toggle().onValueChange(true);
+  await screen.later();
+  assert.equal(screen.text("hb-setup-message"), "");
+});
+
+test("settings that are invalid or cannot be read are said, without secrets, and nothing can be changed", async () => {
+  const invalid = await openScreen({}, [], { read: () => ({ status: "invalid", error: "bad, password=hunter2" }) });
+  assert.match(invalid.text("hb-setup-invalid"), /bad, password=\[redacted\]/);
+  assert.equal(invalid.toggle(), undefined);
+
+  let lost = false;
+  const read = () => {
+    if (lost) throw new Error("closed, password=hunter2");
+    return undefined!;
+  };
+  const screen = await openScreen(two, [], { read });
+  assert.ok(screen.toggle());
+  lost = true;
+  await screen.press("Refresh");
+  assert.match(screen.text("hb-setup-message"), /could not be read: closed, password=\[redacted\]/);
+  assert.equal(screen.toggle(), undefined);
+});
+
+test("a search that fails is said, without secrets", async () => {
+  const find = () => {
+    throw new Error("closed, password=hunter2");
+  };
+  const screen = await openScreen(two, [], { find });
+  assert.ok(screen.rows().some(({ error }) => error === "closed, password=[redacted]"));
 });
 
 test("a password in a key is not shown", async () => {

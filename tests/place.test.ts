@@ -438,6 +438,20 @@ test("an agent create that rejects having made nothing only archives the worktre
   assert.deepEqual(result.cleanup.failed, []);
 });
 
+test("an answer that names the agent proves that it was not created", async () => {
+  for (const answer of [(id: string) => `Agent ${id} not found`, (id: string) => `Agent not found: ${id}`]) {
+    const h: ReturnType<typeof run> = run({
+      at: (point) => {
+        if (point === "agent") throw new Error("socket closed");
+        if (point === "refresh") throw new Error(answer([...h.agents][0]!));
+      },
+    });
+    const result = failed(await h.result);
+    assert.deepEqual(result.cleanup.failed, []);
+    assert.deepEqual(result.cleanup.archived.map((r) => r.kind), ["workspace"]);
+  }
+});
+
 test("only an answer about the agent proves that it was not created", async () => {
   for (const answer of ["Host not found", "Workspace not found for agent x", "Agent other-id not found", "connection lost"]) {
     const h = run({

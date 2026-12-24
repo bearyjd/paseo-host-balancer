@@ -12,9 +12,9 @@ const RULES: [RegExp, string][] = [
   // A whole query or fragment: Paseo puts passwords, keys and pairing offers there.
   [/\b([a-z][a-z0-9+.-]*:\/\/[^\s'"?#]*[?#])[^\s'"]+/gi, "$1[redacted]"],
   [/\b(paseo\.bearer\.|bearer\s+)[^\s'",;]+/gi, "$1[redacted]"],
-  // name=value and name: value, quoted or not. A text that was cut may lack the closing quote.
+  // name=value and name: value, quoted or not.
   [
-    new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*)(?:(?:basic|bearer|token)\\s+)?("[^"]*(?:"|$)|'[^']*(?:'|$)|[^\\s&;"']+)`, "gi"),
+    new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*)(?:(?:basic|bearer|token)\\s+)?("[^"]*"|'[^']*'|[^\\s&;"']+)`, "gi"),
     "$1[redacted]",
   ],
   // Tokens known by their shape, with no name beside them.
@@ -23,6 +23,9 @@ const RULES: [RegExp, string][] = [
 
 export const redact = (text: string) => RULES.reduce((out, [rule, to]) => out.replace(rule, to), text);
 
+/** The cut can take the closing quote of a value. Only then: elsewhere a lone quote is just part of a message. */
+const UNCLOSED = new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*)(?:(?:basic|bearer|token)\\s+)?(?:"[^"]*|'[^']*)$`, "i");
+
 /** The rules take time that grows with the square of the length, and a remote daemon writes some errors. */
 const MAX_ERROR = 4000;
 
@@ -30,5 +33,6 @@ const MAX_ERROR = 4000;
 export function errorText(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
   if (text.length <= MAX_ERROR) return redact(text);
-  return `${redact(text.slice(0, MAX_ERROR).replace(/\S+$/, ""))}[cut]`;
+  const kept = redact(text.slice(0, MAX_ERROR).replace(/\S+$/, ""));
+  return `${kept.replace(UNCLOSED, "$1[redacted] ")}[cut]`;
 }

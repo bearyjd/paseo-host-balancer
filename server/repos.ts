@@ -2,7 +2,7 @@
 // daemon for its projects and reads the local checkouts' git config. No disk is scanned and no
 // command runs on a remote host. Tests: tests/repos.test.ts
 import { z } from "zod";
-import { errorText } from "../shared/redact.ts";
+import { errorText, redact } from "../shared/redact.ts";
 import { repoUrl } from "../shared/repo-url.ts";
 import type { FoundRepos, RepoSuggestion } from "../shared/rpc.ts";
 import type { Deps, PaseoApi } from "../shared/types.ts";
@@ -80,7 +80,8 @@ export async function findRepos(deps: Deps): Promise<FoundRepos> {
         const name = labels[0] ?? serverId;
         const skip = (reason: string) => {
           // A reason can carry what the remote daemon said, such as its version.
-          skipped.push({ host: name, reason: reason.slice(0, MAX_REASON) });
+          const shown = redact(reason.slice(0, 1000)).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, " ");
+          skipped.push({ host: name, reason: shown.slice(0, MAX_REASON) });
           return [];
         };
         const unusable = unusableHost(host, shared);
@@ -113,7 +114,7 @@ export async function findRepos(deps: Deps): Promise<FoundRepos> {
     await bounded(clock, Promise.all(readers), GIT_LIMIT_MS).catch(() => {
       unread = true;
     });
-    if (unread) skipped.push({ host: "this host", reason: "not every checkout could be read in time" });
+    if (unread) skipped.push({ host: "this host", reason: "not every checkout could be read" });
 
     const suggestions: RepoSuggestion[] = [];
     for (const { serverId, labels, name, projects } of hosts) {

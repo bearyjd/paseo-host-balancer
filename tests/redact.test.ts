@@ -45,6 +45,11 @@ test("a quoted secret is not left bare by the cut", () => {
   }
 });
 
+test("a lone quote in a message that was not cut hides nothing", () => {
+  const text = "SyntaxError: Unexpected token: ' at position 4 of paseo.json. Fix the file and retry.";
+  assert.equal(errorText(text), text);
+});
+
 test("what a reader needs is kept", () => {
   for (const text of [
     "agent 0b9c2f1e-7a43-4b1d-9d0a-3f2e5c6b7a81 not found",
