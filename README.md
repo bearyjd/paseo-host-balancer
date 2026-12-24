@@ -95,7 +95,7 @@ What the screen does not do:
 
 - It does not clone anything or create a project.
 - It does not test an entry. The mapped checkout is checked before each start there, and a wrong entry is refused then (see [the `pick_host` tool](#the-pick_host-tool)).
-- It does not set `tools`, `allowScripts` or `tuning`, and it does not change an entry. It shows `allowScripts` but cannot turn it on.
+- It does not set `tools` or `allowScripts`, and it does not change an entry. Paseo writes every setting on a save, so the current `tuning` numbers end up in the file. It shows `allowScripts` but cannot turn it on.
 - It does not replace invalid settings. Correct the file.
 
 ### The settings file

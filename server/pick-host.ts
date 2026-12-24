@@ -408,7 +408,8 @@ export function createPickHostTool(deps: PickDeps, onPick: (agentId: string) => 
       const caller = { id: agent.id, cwd: agent.cwd, workspaceId: agent.workspaceId };
       if (!parsed.data.dryRun) onPick(agent.id);
       const result = await pickHost({ ...deps, paseo }, parsed.data, caller, signal);
-      return { text: result.message, structuredContent: result, isError: !result.ok };
+      // The ids at the top too: a caller that reads them by create_agent's names would else call pick_host again.
+      return { text: result.message, structuredContent: { ...result, ...result.target }, isError: !result.ok };
     },
   });
 }

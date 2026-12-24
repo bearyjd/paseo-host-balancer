@@ -259,6 +259,7 @@ test("a remote pick prepares a worktree and returns where to call create_agent",
   assert.equal(result.ok, true);
   assert.equal(result.target!.serverId, "srv-remote");
   const id = result.target!.workspaceId!;
+  assert.partialDeepStrictEqual(output.structuredContent, { serverId: "srv-remote", workspaceId: id });
   assert.deepEqual(h.worktreesLeft(), [id]);
   assert.match(text, /Picked "tower"/);
   assert.match(text, /cheaper than the local host/);
