@@ -115,10 +115,10 @@ A later run of the plugin goes through the records it finds. Paseo gives a plugi
 
 - its host is online and its daemon is 0.22 or later;
 - exactly one workspace there carries the record's random mark, in a `hb-...` directory;
-- it holds no agent but the one the record names, and that agent is not starting, running or waiting for a permission, and is not waiting on background work or on an agent it started;
+- it holds no agent but the one the record names, and that agent is closed, is not waiting for a permission, and is not waiting on background work or on an agent it started;
 - the remote daemon does not refuse, for example over a file that is not committed.
 
-Otherwise it is left alone, the record is kept, the plugin log says why, and the next run tries again. A record of which the host has nothing left is removed. The local branch in the mapped checkout stays, as with any archive.
+Otherwise it is left alone, the record is kept, the plugin log says why, and the next run tries again. An idle agent, or one that ended in an error, is left alone too, because Paseo does not tell a plugin whether a subagent or workflow it started is still running. Its workspace stays until the agent is closed or you archive it yourself. A record of which the host has nothing left is removed. The local branch in the mapped checkout stays, as with any archive.
 
 This does not cover everything. A cancelled call's answer reaches nobody: if the cancel arrives after `pick_host` has finished, the workspace counts as handed over. A create that the host finishes after the record was checked is not seen. The probe workspace and agents started on the local host are not recorded. The plugin log records the id of each workspace and agent before creating it, and a line starting `COULD NOT ARCHIVE` or `left alone` for what it could not remove. Check `paseo plugin logs host-balancer` and archive those on that host.
 

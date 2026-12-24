@@ -53,7 +53,7 @@ const workspace = (extra: object = {}) => ({
 const agent = (extra: object = {}) => ({
   id: "agent-made",
   workspaceId: "wks_made",
-  status: "idle",
+  status: "closed",
   pendingPermissions: [] as object[],
   ...extra,
 });
@@ -170,20 +170,18 @@ test("a corrupt file is set aside and does not stop the others being read", () =
   assert.match(lines.at(-1)!, /cannot read the start records/);
 });
 
-test("the workspace a record names is archived, with its finished agent, and the record cleared", async () => {
-  for (const status of ["idle", "error", "closed"]) {
-    const users = workspace({ id: "wks_user", workspaceDirectory: "/home/me/project", metadata: {} });
-    const gone = agent({ id: "agent-gone", archivedAt: "then" });
-    const elsewhere = agent({ id: "agent-user", workspaceId: "wks_user", status: "running" });
-    const h = await recoverFrom({ workspaces: [users, workspace()], agents: [elsewhere, gone, agent({ status })] });
-    assert.deepEqual(h.archived, ["archive wks_made"], status);
-    assert.deepEqual(h.records.list(), [], status);
-    assert.match(h.lines.join("\n"), /archived workspace wks_made on server srv-1/);
-    assert.ok(h.log.includes("dispose"));
-  }
+test("the workspace a record names is archived, with its closed agent, and the record cleared", async () => {
+  const users = workspace({ id: "wks_user", workspaceDirectory: "/home/me/project", metadata: {} });
+  const gone = agent({ id: "agent-gone", archivedAt: "then" });
+  const elsewhere = agent({ id: "agent-user", workspaceId: "wks_user", status: "running" });
+  const h = await recoverFrom({ workspaces: [users, workspace()], agents: [elsewhere, gone, agent()] });
+  assert.deepEqual(h.archived, ["archive wks_made"]);
+  assert.deepEqual(h.records.list(), []);
+  assert.match(h.lines.join("\n"), /archived workspace wks_made on server srv-1/);
+  assert.ok(h.log.includes("dispose"));
 });
 
-test("an agent with only a heartbeat left is finished", async () => {
+test("a closed agent with only a heartbeat left is archived", async () => {
   const backgroundWork = { count: 1, runningCount: 0, heartbeatCount: 1 };
   for (const extra of [{ backgroundWork }, { waitingOn: 0, backgroundWork: { count: 1 } }]) {
     const h = await recoverFrom({ agents: [agent(extra)] });
@@ -191,7 +189,7 @@ test("an agent with only a heartbeat left is finished", async () => {
   }
 });
 
-test("anything not confirmed, or not finished, is left alone, kept and logged", async () => {
+test("anything not confirmed, or not closed, is left alone, kept and logged", async () => {
   const cases: [string, Host, RegExp][] = [
     ["same id, no nonce", { workspaces: [workspace({ metadata: {} })] }, /does not confirm/],
     ["another nonce", { workspaces: [workspace({ metadata: { "host-balancer.nonce": "hb-x" } })] }, /does not confirm/],
@@ -205,13 +203,21 @@ test("anything not confirmed, or not finished, is left alone, kept and logged", 
     ],
     ["two matches", { workspaces: [workspace(), workspace({ id: "wks_copy" })] }, /more than one workspace/],
     ["another agent", { agents: [agent(), agent({ id: "agent-user" })] }, /record does not name/],
-    ["running", { agents: [agent({ status: "running" })] }, /still at work \(running\)/],
-    ["starting", { agents: [agent({ status: "initializing" })] }, /still at work/],
-    ["in a turn", { agents: [agent({ activeTurn: {} })] }, /still at work/],
-    ["asking", { agents: [agent({ pendingPermissions: [{}] })] }, /still at work/],
-    ["waiting", { agents: [agent({ waitingOn: 1 })] }, /still at work/],
-    ["background work", { agents: [agent({ backgroundWork: { count: 1, runningCount: 1 } })] }, /still at work/],
-    ["unsplit background work", { agents: [agent({ backgroundWork: { count: 1 } })] }, /still at work/],
+    ["running", { agents: [agent({ status: "running" })] }, /not closed \(running\)/],
+    ["idle", { agents: [agent({ status: "idle" })] }, /not closed \(idle\)/],
+    ["error", { agents: [agent({ status: "error" })] }, /not closed \(error\)/],
+    // What 0.22.1 sends while a Claude subagent or workflow still runs: neither is counted anywhere.
+    [
+      "unreported subagent",
+      { agents: [agent({ status: "idle", waitingOn: 0, backgroundWork: { count: 0 } })] },
+      /not closed \(idle\)/,
+    ],
+    ["starting", { agents: [agent({ status: "initializing" })] }, /not closed/],
+    ["in a turn", { agents: [agent({ activeTurn: {} })] }, /not closed/],
+    ["asking", { agents: [agent({ pendingPermissions: [{}] })] }, /not closed/],
+    ["waiting", { agents: [agent({ waitingOn: 1 })] }, /still waiting/],
+    ["background work", { agents: [agent({ backgroundWork: { count: 1, runningCount: 1 } })] }, /not closed/],
+    ["unsplit background work", { agents: [agent({ backgroundWork: { count: 1 } })] }, /not closed/],
     ["refused", { refuse: "1 file is not committed" }, /1 file is not committed/],
     ["old daemon", { version: "0.21.5" }, /0\.22 or later/],
     ["offline", { status: "offline" }, /not online/],

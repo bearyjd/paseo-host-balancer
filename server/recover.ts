@@ -2,7 +2,7 @@
 //
 // Archiving the wrong thing is worse than leaving something behind. Only a workspace that carries
 // the record's nonce is archived, with no agent in it that the record does not name or that is not
-// finished, and never by force. In every other case the record is kept and the reason logged.
+// closed, and never by force. In every other case the record is kept and the reason logged.
 import type { Clock, PaseoApi, StartRecord, StartRecords } from "../shared/types.ts";
 import { releaseClient } from "./load.ts";
 import {
@@ -23,9 +23,6 @@ interface RecoveryDeps {
   clock: Clock;
   log?: (line: string) => void;
 }
-
-/** The statuses in which an agent is doing nothing. "initializing" and "running" are not. */
-const FINISHED = ["idle", "error", "closed"];
 
 async function listAgents(api: PaseoApi) {
   const agents = [];
@@ -62,17 +59,18 @@ async function recover(deps: RecoveryDeps, api: PaseoApi, record: StartRecord, s
   const [workspace] = matches;
   if (matches.length > 1 || !workspace) throw new Error("more than one workspace carries its nonce");
 
-  // Archiving a workspace archives the agents in it, so each must be ours and finished.
+  // Archiving a workspace archives the agents in it, so each must be ours and closed.
   const agents = await bounded(clock, listAgents(api), CLEANUP_TIMEOUT_MS, signal);
   for (const agent of agents) {
     if (agent.workspaceId !== workspace.id || agent.archivedAt) continue;
     if (agent.id !== record.agentId) throw new Error("an agent that the record does not name is in it");
-    // An idle agent may still wait on a background shell or on an agent it started. The daemon's
-    // archive check does not look at this. A daemon that sends no waitingOn sends only the work.
+    // "idle" and "error" are not enough: a 0.22.1 daemon reports no running Claude subagent or
+    // workflow, and its archive check would stop one. Closing an agent cancels them. A closed agent
+    // may still wait on an agent it started. A daemon that sends no waitingOn sends only the work.
     const work = agent.backgroundWork;
     const waitingOn = agent.waitingOn ?? work?.runningCount ?? work?.count ?? 0;
-    if (!FINISHED.includes(agent.status) || agent.activeTurn || agent.pendingPermissions.length > 0 || waitingOn > 0) {
-      throw new Error(`its agent is still at work (${agent.status})`);
+    if (agent.status !== "closed" || agent.activeTurn || agent.pendingPermissions.length > 0 || waitingOn > 0) {
+      throw new Error(`its agent is not closed (${agent.status}), or is still waiting on something`);
     }
   }
   signal.throwIfAborted();
