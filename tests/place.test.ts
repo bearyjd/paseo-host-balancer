@@ -439,7 +439,7 @@ test("an agent create that rejects having made nothing only archives the worktre
 });
 
 test("only an answer about the agent proves that it was not created", async () => {
-  for (const answer of ["Host not found", "connection lost"]) {
+  for (const answer of ["Host not found", "Workspace not found for agent x", "connection lost"]) {
     const h = run({
       at: (point) => {
         if (point === "agent") throw new Error("socket closed");

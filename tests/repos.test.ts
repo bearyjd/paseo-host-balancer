@@ -152,6 +152,31 @@ test("a project without a remote project key matches nothing, though the other s
   }
 });
 
+test("a directory inside a repository is not a checkout of it", async () => {
+  const projectKey = `${KEY}#subdir:pkg/web`;
+  const { suggestions } = await found({
+    local: [project("/srv/here/repo", { projectKey })],
+    hosts: [{ serverId: "srv-build", label: "build", projects: [project("/srv/build/repo/pkg/web", { projectKey })] }],
+  });
+  assert.deepEqual(suggestions, []);
+});
+
+test("the key is the origin's, also on a branch that tracks another repository", async () => {
+  const h = harness();
+  const { run } = h.deps;
+  h.deps.run = async (command, args, more) => {
+    const answers: Record<string, string> = {
+      "branch.main.remote": "upstream\0",
+      "branch.main.merge": "refs/heads/main\0",
+      "remote.upstream.url": "https://example.com/parent/repo\0",
+    };
+    const stdout = answers[args.at(-1)!];
+    return stdout ? { exitCode: 0, stdout, stderr: "" } : run(command, args, more);
+  };
+  const result = await findRepos(h.deps);
+  assert.deepEqual(result.ok && result.suggestions.map(({ url }) => url), [URL_KEY]);
+});
+
 test("the stored key turns back into exactly the local repository key", async () => {
   assert.equal(repoUrl("example.com/owner/repo"), URL_KEY);
   assert.equal(repoUrl("example.com//srv/git/repo"), "ssh://example.com//srv/git/repo");

@@ -23,5 +23,12 @@ const RULES: [RegExp, string][] = [
 
 export const redact = (text: string) => RULES.reduce((out, [rule, to]) => out.replace(rule, to), text);
 
-/** The redacted text of anything thrown. */
-export const errorText = (error: unknown) => redact(error instanceof Error ? error.message : String(error));
+/** The rules take time that grows with the square of the length, and a remote daemon writes some errors. */
+const MAX_ERROR = 4000;
+
+/** The redacted text of anything thrown. A long one is cut before a word, so that no part of a secret is left bare. */
+export function errorText(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  if (text.length <= MAX_ERROR) return redact(text);
+  return `${redact(text.slice(0, MAX_ERROR).replace(/\S+$/, ""))}[cut]`;
+}

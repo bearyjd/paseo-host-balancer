@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readShown, saveEdit, type SettingsApi, type Shown } from "../client/save.ts";
-import { addEntry, isMapped, mapEntries, removeEntry, setAutomatic, type Edit } from "../shared/map-edit.ts";
+import { addEntry, mappedPaths, mapEntries, removeEntry, setAutomatic, type Edit } from "../shared/map-edit.ts";
 import { createSettingsSchema } from "../shared/settings.ts";
 import type { BalancerSettings } from "../shared/types.ts";
 
@@ -59,12 +59,12 @@ test("add writes a new repository under the key it was given", () => {
 test("add refuses to replace an entry, under any form of the repository or label of the host", () => {
   const mapped = full();
   for (const labels of [["test"], ["build", "test"]]) {
-    assert.equal(isMapped(mapped.projects, URL_KEY, labels), true);
+    assert.deepEqual(mappedPaths(mapped.projects, URL_KEY, labels), ["/srv/repo"]);
     assert.match(refusal(addEntry(mapped, add(labels))), /already has an entry/);
   }
-  assert.equal(isMapped(mapped.projects, URL_KEY, ["build"]), false);
+  assert.deepEqual(mappedPaths(mapped.projects, URL_KEY, ["build"]), []);
   // An absolute path over ssh is another repository.
-  assert.equal(isMapped(mapped.projects, "ssh://example.com//owner/repo", ["test"]), false);
+  assert.deepEqual(mappedPaths(mapped.projects, "ssh://example.com//owner/repo", ["test"]), []);
 });
 
 test("add refuses what could not be stored", () => {
@@ -78,7 +78,7 @@ test("add refuses what could not be stored", () => {
 test("labels and keys named like object members are plain names", () => {
   const added = values(addEntry(settings({ [URL_KEY]: {} }), add(["constructor"])));
   assert.deepEqual(Object.keys(added.projects[URL_KEY]!), ["constructor"]);
-  assert.equal(isMapped(settings({ [URL_KEY]: {} }).projects, URL_KEY, ["constructor", "toString"]), false);
+  assert.deepEqual(mappedPaths(settings({ [URL_KEY]: {} }).projects, URL_KEY, ["constructor", "toString"]), []);
 
   const odd = settings({ constructor: { constructor: { path: "/srv/a" } }, [URL_KEY]: { build: { path: "/srv/b" } } });
   assert.match(refusal(removeEntry(odd, URL_KEY, "constructor")), /no such entry/);
@@ -86,7 +86,7 @@ test("labels and keys named like object members are plain names", () => {
   assert.match(refusal(removeEntry(odd, "constructor", "toString")), /no such entry/);
 });
 
-test("remove takes out every form of the repository for that label only", () => {
+test("remove takes out the pressed entry only, also when another key names the same repository", () => {
   const before = settings(
     {
       [SCP_KEY]: { build: { path: "/srv/a" }, test: { path: "/srv/b" } },
@@ -102,7 +102,7 @@ test("remove takes out every form of the repository for that label only", () => 
 
   assert.deepEqual(
     mapEntries(after.projects).map((each) => [each.url, each.label]),
-    [[SCP_KEY, "test"], [OTHER_KEY, "build"], ["ssh://example.com//owner/repo", "build"]],
+    [[SCP_KEY, "build"], [SCP_KEY, "test"], [OTHER_KEY, "build"], ["ssh://example.com//owner/repo", "build"]],
   );
   assert.deepEqual(Object.keys(after.projects).includes(URL_KEY), false);
   assert.deepEqual(Object.keys(after.projects).includes("https://example.com/owner/empty"), true);

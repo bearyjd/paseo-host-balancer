@@ -27,7 +27,7 @@ export const INSTRUCTIONS = [
   "- The result is changed files or commits that the user will want here, and the user has not said that pushing a branch is fine. On another host they stay there.",
   `- ${TOOL_NAME} failed. Then start the agent in the normal way and tell the user why it failed. But if it says that no host qualifies, start nothing: tell the user why, and ask.`,
   "",
-  `Call ${RELEASE_TOOL_NAME} once you have the result of an agent that ran on a remote host.`,
+  `Call ${RELEASE_TOOL_NAME} once you have the result of an agent that ran on a remote host, or if create_agent failed there.`,
   "None of this is a reason to start more agents than the work needs.",
 ].join("\n");
 

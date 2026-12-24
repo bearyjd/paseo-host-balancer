@@ -26,6 +26,16 @@ test("passwords, tokens and connection strings are redacted", () => {
   for (const text of texts) assert.doesNotMatch(redact(text), /s3|cret/, text);
 });
 
+test("a long error is cut before a word, in little time", () => {
+  assert.equal(errorText("a.".repeat(200_000)), "[cut]");
+  const started = performance.now();
+  errorText("a://a: ".repeat(100_000));
+  assert.ok(performance.now() - started < 1000);
+  const text = errorText(`${"x ".repeat(1990)}https://user:s3cret-${"y".repeat(100)}@example.com`);
+  assert.match(text, /x \[cut\]$/);
+  assert.doesNotMatch(text, /s3cret/);
+});
+
 test("what a reader needs is kept", () => {
   for (const text of [
     "agent 0b9c2f1e-7a43-4b1d-9d0a-3f2e5c6b7a81 not found",

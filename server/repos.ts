@@ -6,7 +6,7 @@ import { errorText } from "../shared/redact.ts";
 import { repoUrl } from "../shared/repo-url.ts";
 import type { FoundRepos, RepoSuggestion } from "../shared/rpc.ts";
 import type { Deps, PaseoApi } from "../shared/types.ts";
-import { findRepoKey } from "./git-safety.ts";
+import { findOriginKey } from "./git-safety.ts";
 import { listHosts } from "./pick-host.ts";
 import { bounded } from "./place.ts";
 import { knownHosts, toMappedPath, unusableHost } from "./project-map.ts";
@@ -26,7 +26,8 @@ export const MAX_PROJECTS = 10_000;
 /** A remote host's answer is not trusted. An over-long string is refused, never cut short. */
 const gitProject = z.object({
   projectKind: z.literal("git"),
-  projectKey: z.string().startsWith("remote:").max(500),
+  // A key with "#" is a directory inside a repository, which cannot be the mapped checkout.
+  projectKey: z.string().startsWith("remote:").max(500).refine((key) => !key.includes("#")),
   projectRootPath: z.string().max(4096),
 });
 
@@ -98,7 +99,7 @@ export async function findRepos(deps: Deps): Promise<FoundRepos> {
     const queue = [...new Set(hosts.flatMap((host) => host.projects.flatMap(({ key }) => local.get(key)!)))];
     const readers = Array.from({ length: GIT_AT_ONCE }, async () => {
       for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
-        const repoKey = await findRepoKey(deps, path, over.signal);
+        const repoKey = await findOriginKey(deps, path, over.signal);
         if (repoKey !== null) keys.set(path, repoKey);
       }
     });

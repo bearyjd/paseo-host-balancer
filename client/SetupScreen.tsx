@@ -11,7 +11,7 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { addEntry, isMapped, mapEntries, removeEntry, setAutomatic, type Edit } from "../shared/map-edit.ts";
+import { addEntry, mappedPaths, mapEntries, removeEntry, setAutomatic, type Edit } from "../shared/map-edit.ts";
 import { errorText, redact } from "../shared/redact.ts";
 import { findReposRpc, type FoundRepos } from "../shared/rpc.ts";
 import { SETTINGS_ID } from "../shared/settings.ts";
@@ -154,14 +154,16 @@ export function SetupScreen({ theme }: PluginSurfaceProps) {
           {found === null ? <SettingsRow label="Searching..." /> : null}
           {found?.ok === false ? <SettingsRow label="The search failed" error={found.error} /> : null}
           {found?.ok && found.suggestions.length === 0 ? (
-            <SettingsRow label="No repository is on both this host and a connected one" />
+            <SettingsRow label="No repository with a usable origin is on both this host and a connected one" />
           ) : null}
           {found?.ok
             ? found.suggestions.map((suggestion) => {
                 const { url, path, serverId, labels } = suggestion;
                 const key = JSON.stringify([url, serverId, path]);
                 const label = `${url} on ${labels[0]}`;
-                return values && !isMapped(values.projects, url, labels) ? (
+                const mapped = values ? mappedPaths(values.projects, url, labels) : [];
+                const taken = mapped.includes(path) ? "Already added." : `Not added: this host has ${mapped[0]} for it.`;
+                return values && mapped.length === 0 ? (
                   <SettingsAction
                     key={key}
                     label={label}
@@ -171,7 +173,7 @@ export function SetupScreen({ theme }: PluginSurfaceProps) {
                     onPress={() => void change((current) => addEntry(current, suggestion))}
                   />
                 ) : (
-                  <SettingsRow key={key} label={label} hint={values ? `${path}. Already added.` : path} />
+                  <SettingsRow key={key} label={label} hint={values ? `${path}. ${taken}` : path} />
                 );
               })
             : null}

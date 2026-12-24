@@ -13,9 +13,11 @@ function keysFor(projects: ProjectMap, url: string): string[] {
   return Object.keys(projects).filter((key) => key === url || (repo !== null && normalizeRemoteUrl(key) === repo));
 }
 
-/** Whether a host, known by these labels, already has an entry for url's repository. */
-export function isMapped(projects: ProjectMap, url: string, labels: readonly string[]): boolean {
-  return keysFor(projects, url).some((key) => labels.some((label) => Object.hasOwn(projects[key]!, label)));
+/** The checkouts that a host, known by these labels, already has in the map for url's repository. */
+export function mappedPaths(projects: ProjectMap, url: string, labels: readonly string[]): string[] {
+  return keysFor(projects, url).flatMap((key) =>
+    labels.filter((label) => Object.hasOwn(projects[key]!, label)).map((label) => projects[key]![label]!.path),
+  );
 }
 
 export function mapEntries(projects: ProjectMap): (ProjectHost & { url: string; label: string })[] {
@@ -35,7 +37,7 @@ export function addEntry(
   // The settings schema drops this key, so the save would succeed without the entry.
   if (label === "__proto__") return refused('a host labelled "__proto__" cannot be in the map');
   if (normalizeRemoteUrl(url) === null) return refused("this is not a repository URL");
-  if (isMapped(values.projects, url, labels)) {
+  if (mappedPaths(values.projects, url, labels).length > 0) {
     return refused("this host already has an entry for this repository; remove it first");
   }
   const key = keysFor(values.projects, url)[0] ?? url;
@@ -44,16 +46,13 @@ export function addEntry(
   return { ok: true, values: { ...values, projects } };
 }
 
-/** Removes this label's entry from every key form of the repository. */
-export function removeEntry(values: BalancerSettings, url: string, label: string): Edit {
+/** Removes the one entry stored under exactly this key and label. */
+export function removeEntry(values: BalancerSettings, key: string, label: string): Edit {
   const projects = { ...values.projects };
-  const keys = keysFor(projects, url).filter((key) => Object.hasOwn(projects[key]!, label));
-  if (keys.length === 0) return refused("the map has no such entry");
-  for (const key of keys) {
-    const { [label]: _removed, ...others } = projects[key]!;
-    if (Object.keys(others).length > 0) projects[key] = others;
-    else delete projects[key];
-  }
+  if (!Object.hasOwn(projects, key) || !Object.hasOwn(projects[key]!, label)) return refused("the map has no such entry");
+  const { [label]: _removed, ...others } = projects[key]!;
+  if (Object.keys(others).length > 0) projects[key] = others;
+  else delete projects[key];
   return { ok: true, values: { ...values, projects } };
 }
 

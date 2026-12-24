@@ -461,9 +461,9 @@ export async function findAgent(
     inWorkspace(found.agent.workspaceId);
     return [agentId];
   } catch (error) {
-    // Only an answer about this agent proves it is absent: "host not found" does not.
+    // Only an answer about this agent proves it is absent: "workspace not found for agent x" does not.
     const text = describe(error);
-    if (/not found/i.test(text) && (/agent/i.test(text) || text.includes(agentId))) return [];
+    if (/\bagent(?: \S+)? not found/i.test(text)) return [];
     throw error;
   }
 }

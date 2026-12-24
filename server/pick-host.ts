@@ -380,7 +380,7 @@ export async function pickHost(
       createAgentStep(placement.serverId, placement.workspaceId),
       `The workspace is a new git worktree at commit ${placement.head}, on a new branch with no upstream: ` +
         "tell the agent to push its work to a branch if you need it back.",
-      "The workspace stays until it is archived. When the agent is done and you have its result, call " +
+      "The workspace stays until it is archived. When the agent is done and you have its result, or if it could not be started, call " +
         `release_host with ${JSON.stringify({ serverId: placement.serverId, workspaceId: placement.workspaceId })}.`,
     ];
     const picked = { serverId: placement.serverId, workspaceId: placement.workspaceId };
@@ -408,8 +408,9 @@ export function createPickHostTool(deps: PickDeps, onPick: (agentId: string) => 
       const caller = { id: agent.id, cwd: agent.cwd, workspaceId: agent.workspaceId };
       if (!parsed.data.dryRun) onPick(agent.id);
       const result = await pickHost({ ...deps, paseo }, parsed.data, caller, signal);
+      const ids = result.target?.workspaceId ? result.target : {};
       // The ids at the top too: a caller that reads them by create_agent's names would else call pick_host again.
-      return { text: result.message, structuredContent: { ...result, ...result.target }, isError: !result.ok };
+      return { text: result.message, structuredContent: { ...result, ...ids }, isError: !result.ok };
     },
   });
 }

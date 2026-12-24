@@ -87,9 +87,9 @@ Reading a remote host's load needs one background workspace there, titled `host-
 2. Clone the repository on it, and add both checkouts to Paseo as projects.
 3. In the app, open the "Host balancer" settings screen and press **Add** next to the repository. The same screen turns automatic balancing on or off.
 
-The screen suggests a git project that is on this host and on a connected one with the same project key. It asks each daemon for its project list: it scans no disk and runs no command on a remote host. The map key is made from the local checkout's remote URL. A host that is offline, older than 0.22, without a label or with a shared label, or that does not answer, is named with that reason. At most 100 suggestions are listed for one host and 200 in all.
+The screen suggests a git project that is on this host and on a connected one with the same project key. It asks each daemon for its project list: it scans no disk and runs no command on a remote host. The map key is made from the `origin` of the local checkout. A project that is a directory inside a repository is not suggested. `pick_host` looks for the repository your branch tracks, so if that is another one than `origin`, as in some forks, a start finds no entry. A host that is offline, older than 0.22, without a label or with a shared label, or that does not answer, is named with that reason. At most 100 suggestions are listed for one host and 200 in all.
 
-**Remove** asks once more, then takes that host's entry for the repository out of the map. Nothing on a host is deleted. If the settings were changed elsewhere since the screen read them, nothing is saved and it shows them again.
+**Remove** asks once more, then takes that one entry out of the map. Nothing on a host is deleted. If the settings were changed elsewhere since the screen read them, nothing is saved and it shows them again.
 
 What the screen does not do:
 
