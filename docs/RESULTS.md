@@ -72,7 +72,27 @@ The task in the table only reads a file. Other tasks:
 | Commit and push a new branch, pushing allowed | after the second review | 2 Claude, 2 Codex | All called `pick_host` first. |
 | Change a file in a new worktree | after the first review | 3 Claude, 3 Codex | All made a workspace and started the agent there, with no refusal. |
 
-These are small numbers. No remote host was connected, so every pick chose the local host. Not checked: an automatic start on a remote host, longer tasks, other providers, and how often an agent calls `release_host` afterwards.
+These are small numbers, and no remote host was connected in these runs, so every pick chose the local host.
+
+### With a second host
+
+Checked on 2026-12-24 with two separate Paseo 0.22.4 daemons on the same machine, the second connected to the first as a remote host. So this shows the remote start, not a gain in speed. The tuning was changed to make remote picks likely. The callers' commit was one behind its branch on `origin`.
+
+| Check | Result |
+| --- | --- |
+| Automatic starts on the second host | 8 (3 Claude, 5 Codex callers). Each new worktree was at the caller's commit, not at the newer one on the branch. |
+| Commit and push a new branch, pushing allowed | 1 Claude, 1 Codex, both started on the second host. Both branches arrived on `origin`. |
+| `release_host` afterwards | Called by all 8. It archived 5 workspaces and refused 3, because another tool had put an untracked folder in the worktree. |
+| An untracked folder in the caller's checkout | 3 callers, all kept on the local host, with the reason. |
+| Change a file, nothing said about pushing | 1 Claude, 1 Codex. Both agents were started locally, after one refusal each. |
+
+Two Codex callers called `pick_host` twice for one agent, because they looked for the ids at the top of the result, where they were not. The ids are there now, and in 6 more Codex runs no caller did that.
+
+Not checked: longer tasks and other providers.
+
+## Settings screen
+
+Checked on 2026-12-24 in the web app in a headless Chromium, with the same two daemons: finding a repository on the second host, **Add**, the switch, **Remove** with cancel and confirm, **Refresh**, a settings file changed by hand in between (nothing was saved, and the screen said so) and an invalid settings file (nothing could be changed). Not checked: the desktop and mobile apps.
 
 ## 0.2.0 checks
 
