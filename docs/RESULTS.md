@@ -1,10 +1,10 @@
 # Results
 
-**The live acceptance tests were last run on 0.1.0.** 0.2.0 has not been run on live hosts: what it changed was tested only against fake ones.
+**0.2.0 passed the live checks below on 2026-12-24.** The page also keeps the fuller 0.1.0 run, whose detailed cases were not all repeated.
 
 ## Findings
 
-Fixed in 0.2.0, checked against fake hosts only:
+Fixed in 0.2.0. What was also seen on live hosts is under [0.2.0 live run](#020-live-run); the rest was checked against fake hosts only:
 
 | Severity on 0.1.0 | Finding | Now |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ Fixed in 0.2.0, checked against fake hosts only:
 | Low | The panel's overview gave up before a long `probeDeadlineMs`, and listing hosts had no limit of its own. | The overview limit is 90 s, and listing hosts has a limit of 10 s. |
 | Unverified | Error text from a host connection was passed on without redaction. | It is redacted, by pattern only. |
 
-Fixed after 0.2.0, checked against fake hosts and temporary repositories only:
+Fixed after the version was set to 0.2.0, with the same note:
 
 | Severity | Finding | Now |
 | --- | --- | --- |
@@ -51,13 +51,39 @@ Smaller findings from the review of the 0.2.0 safety changes are listed on [pull
 | Check | Result |
 | --- | --- |
 | Typecheck, server and client | No errors. |
-| `npm test` | 262 pass, 0 fail, 0 skipped. |
+| `npm test` | 262 pass, 0 fail, 0 skipped, when the version was set to 0.2.0. |
 | New fake-host tests | Several remote hosts, a cancel at each step of a start, and a plugin restart in the middle of one. They found no bug. |
 | Proof that those tests can fail | 12 production lines were broken one at a time in a scratch copy, and each made one fail. |
 
+## 0.2.0 live run
+
+Run at `e4e4ec8`. The start, the interrupted start, the overview and the leftover-agent check were run at `e3826a0`, which changes only the leftover cleanup and what a failed start reports. Paseo 0.22.1 on Linux hosts, with the plugin in a throwaway Paseo home on the local host. The **local host** has 20 CPUs, was busy (`load1` 7 to 34) and had its swap full. The **remote host** has 8 CPUs and was mostly idle. A temporary **second remote** with 2 CPUs was reached through an SSH tunnel and deleted afterwards. **Settings:** `localPreference` and `recentPlacementLoad` were both 0, to make the remote host win, except where a row says otherwise.
+
+| Check | Result |
+| --- | --- |
+| Local cost against a hand calculation | 1.036 by the plugin, 1.035 and 1.036 by hand. The remote cost and the choice were not calculated by hand. |
+| Uncommitted changes, an unpushed commit, a detached HEAD | Each kept on the local host, with the reason. The unpushed checkout's branch was also no longer current on `origin`, so this does not show an unpushed commit alone being refused. |
+| A repository not in the project map, clean and up to date, shipped settings | Both remotes skipped, with the reason. |
+| `worktree.setup` and `worktree.teardown` in `paseo.json` | Refused by default. With `allowScripts` the start went ahead. |
+| A mapped checkout with another `origin` | The start failed with the reason, before anything was made. |
+| Two remotes, shipped settings | The cheaper one was chosen. With six CPUs of the first kept busy, the second was. |
+| One of two remotes hanging, shipped settings | Skipped as "no reading within 5 s". The whole overview took 5.5 s, and the other remote was chosen. |
+| Five calls in a row, shipped settings | Second remote, remote, remote, remote, local. One run, soon after the load test on the first remote. |
+| Claude and Codex as callers, only `localPreference` lowered | Each called `pick_host`, `create_agent` and `release_host`. The prompt named the three tools, the model and the mode. The Claude agent on the remote host reported the local HEAD, and the workspace was archived. One run each. |
+| Web app panel | Load, memory and swap matched SSH. One press started an agent on the remote host in 4.4 s. |
+| Plugin reloaded during a start from the panel | The panel said the outcome is no longer known and to check every host. The start failed, and could neither archive its remote worktree nor delete its `hb-base-...` branch. It kept its record. Both were then removed by hand, so cleanup after a reload was not seen. |
+| Daemon killed while a remote workspace was being made, twice | After a restart and one overview request, the plugin archived the workspace 8 to 9 minutes after the start. |
+| A leftover record whose workspace holds an agent, idle and then archived | Left alone both times, and logged. The record was written by hand, because the kill aimed at that step came after the start had finished. |
+
+`npm test` at `e3826a0`: 316 pass, 0 fail, 0 skipped.
+
+A whole `pick_host` call that chose a remote host took 1.9 to 3.1 s, against about 1 s on 0.1.0. The choice itself took 0.37 to 0.53 s. About 1.4 s of the rest, on the first remote host, is the step that changes the workspace's recorded base.
+
+Each interrupted start left one `hb-base-...` branch in the mapped checkout, as the README says. This was checked by hand.
+
 ## 0.1.0 live run
 
-The rest of this page is about 0.1.0.
+The rest of this page is about 0.1.0, except where [Not tested](#not-tested) says otherwise.
 
 Run on 2026-12-23 against commit `e5c61aa`. Test 6 was run again afterwards at `148d180`, which changes only the `localPreference` default (0.85 to 0.25), one unit test and docs. Paseo 0.22.1 on two Linux hosts: a **local host** with 20 CPUs, busy with other work and with its swap full, and a **remote host** with 8 CPUs, mostly idle. The plugin ran in a throwaway Paseo home on the local host, listening on loopback with the relay off.
 
@@ -160,15 +186,20 @@ An adversarial review and a security review (including a Codex pass) both comple
 
 ## Not tested
 
-- Hosts that are not Linux, more than one remote host, and a host short of memory (fake hosts only).
+On either version, unless noted:
+
+- Hosts that are not Linux, and a host short of memory.
 - A remote daemon older than 0.22, and a worktree directory the daemon cannot remove (unit tests only).
-- Cancelling a call, or reloading the plugin or restarting a daemon during a start, on live hosts.
-- A real network partition. Unreachable hosts were a closed port and suspended processes.
-- A Codex agent as the remote agent, on the tested commit.
+- Cancelling a call on live hosts.
+- A real network partition. Unreachable hosts were a closed port, suspended processes and a suspended tunnel.
+- A Codex agent as the remote agent.
 - The desktop and mobile apps. The panel was driven in the web app in a headless Chromium.
-- On the tested commit, the panel with an unreachable host or an over-long prompt, and pressing Start in a dirty workspace.
-- Spreading with both hosts truly idle. The five local picks are computed.
+- On 0.2.0, a start from the panel that chooses the local host, and a hostile branch or tag on `origin` with a live daemon (temporary repositories only).
+- The panel with an unreachable host or an over-long prompt, and pressing Start in a dirty workspace: not on 0.2.0, nor on the tested 0.1.0 commit.
+- On 0.2.0: a dry run, concurrent remote starts, and a restart of the remote daemon during a start.
+- On 0.2.0: a successful cleanup of a start that failed after its worktree was made, and the cleanup after a plugin reload.
+- Long parallel builds started through the plugin.
 
 ## Speed
 
-Choices on this commit took 37 to 554 ms with the remote host responsive. The shortest ones ruled it out without probing it. [Tuning](tuning.md) has the larger sample.
+Choices on 0.1.0 took 37 to 554 ms with the remote host responsive. The shortest ones ruled it out without probing it. [Tuning](tuning.md) has the larger sample.

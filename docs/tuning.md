@@ -52,7 +52,7 @@ The memory and swap weights were held at their starting values. With two hosts w
 
 ## Speed
 
-From the plugin's own log during the acceptance tests:
+From the plugin's own log during the 0.1.0 acceptance tests. On 0.2.0 a whole remote call takes longer: see [the results](RESULTS.md#020-live-run).
 
 | Measure | n | Median | Max |
 | --- | --- | --- | --- |
