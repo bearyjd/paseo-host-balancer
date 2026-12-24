@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import contribute from "../index.server.ts";
-import { AUTOMATIC_TIMEOUT_MS, automaticInstructions, INSTRUCTIONS } from "../server/automatic.ts";
+import {
+  AUTOMATIC_TIMEOUT_MS,
+  createAutomatic,
+  INSTRUCTIONS,
+  REMINDER,
+  REMINDER_PAUSE_MS,
+} from "../server/automatic.ts";
 import { createSettingsSchema } from "../shared/settings.ts";
 import { controlledClock } from "./clock.ts";
 
@@ -15,12 +21,15 @@ const never = () => new Promise<never>(() => {});
 
 const session = (change: Record<string, unknown> = {}, capabilities: Record<string, unknown> = {}) =>
   ({
+    agentId: "parent",
     background: false,
     cwd: "/work",
+    labels: {},
+    reason: "create",
     purpose: "interactive",
     capabilities: { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: true, ...capabilities },
     ...change,
-  }) as Parameters<typeof automaticInstructions>[1];
+  }) as Parameters<ReturnType<typeof createAutomatic>["open"]>[0];
 
 function harness(values: object = { automatic: true, projects: MAPPED }, url = REPO) {
   const calls: { args: readonly string[]; cwd: string | undefined }[] = [];
@@ -35,12 +44,12 @@ function harness(values: object = { automatic: true, projects: MAPPED }, url = R
       calls.push({ args, cwd: options?.cwd });
       return { exitCode: url ? 0 : 1, stdout: url ? `${url}\0https://example.com/other/mirror\0` : "", stderr: "" };
     },
-  } as unknown as Parameters<typeof automaticInstructions>[0];
+  } as unknown as Parameters<typeof createAutomatic>[0];
   return { deps, calls, log };
 }
 
-const ask = (deps: Parameters<typeof automaticInstructions>[0], opened = session()) =>
-  automaticInstructions(deps, opened, new AbortController().signal);
+const ask = (deps: Parameters<typeof createAutomatic>[0], opened = session()) =>
+  createAutomatic(deps).open(opened, new AbortController().signal);
 
 test("a session in a mapped repository is told to pick a host, in any form of its URL", async () => {
   for (const url of [REPO, "git@example.com:owner/repo", "https://u:s3cret@example.com/owner/repo"]) {
@@ -96,24 +105,100 @@ test("a session opens without instructions when the look at it fails or hangs", 
   }
 });
 
+const child = (parent: string, change: Record<string, unknown> = {}) =>
+  session({ agentId: "child", labels: { "paseo.parent-agent-id": parent }, ...change });
+
+function opener(h = harness()) {
+  const automatic = createAutomatic(h.deps);
+  const open = (opened: ReturnType<typeof session>) => automatic.open(opened, new AbortController().signal);
+  return { automatic, open, clock: h.deps.clock as ReturnType<typeof controlledClock>, h };
+}
+const refusal = { message: REMINDER };
+
+test("an agent that starts another without picking a host is refused once", async () => {
+  const { open, clock, h } = opener();
+  await open(session());
+  await assert.rejects(open(child("parent")), refusal);
+  assert.match(h.log[0]!, /reminded agent parent/);
+  assert.equal(await open(child("parent")), INSTRUCTIONS);
+  // Opening the parent again does not start it over.
+  await open(session({ reason: "resume" }));
+  assert.equal(await open(child("parent")), INSTRUCTIONS);
+  clock.advance(REMINDER_PAUSE_MS);
+  await assert.rejects(open(child("parent")), refusal);
+});
+
+test("an agent that picked a host is not refused", async () => {
+  const { automatic, open } = opener();
+  await open(session());
+  automatic.picked("parent");
+  assert.equal(await open(child("parent")), INSTRUCTIONS);
+});
+
+test("only a new agent of a parent with the instructions is refused", async () => {
+  const { automatic, open } = opener();
+  assert.equal(await open(child("stranger")), INSTRUCTIONS, "the parent was never told");
+  automatic.picked("stranger");
+  assert.equal(await open(child("stranger")), INSTRUCTIONS, "a pick alone does not make it one");
+  await open(session());
+  assert.equal(await open(session({ agentId: "users" })), INSTRUCTIONS, "started by the user");
+  assert.equal(await open(child("parent", { reason: "resume" })), INSTRUCTIONS);
+  assert.equal(await open(child("parent", { background: true })), null);
+  assert.equal(await open(child("parent", { purpose: "history" })), null);
+  // A child that cannot use the instructions itself still had a parent that can.
+  const plain = { ...child("parent"), capabilities: session({}, { tools: false }).capabilities };
+  await assert.rejects(open(plain), refusal);
+  assert.equal(await open(plain), null);
+  automatic.forget("parent");
+  assert.equal(await open(child("parent")), INSTRUCTIONS);
+});
+
+test("nothing is refused for another repository, or once the setting is off", async () => {
+  const h = harness();
+  const { open } = opener(h);
+  await open(session());
+  const { run, settings } = h.deps;
+  h.deps.run = async () => ({ exitCode: 0, stdout: "https://example.com/other/repo\0", stderr: "" });
+  assert.equal(await open(child("parent")), null);
+  h.deps.run = run;
+  h.deps.settings = harness({ automatic: false, projects: MAPPED }).deps.settings;
+  assert.equal(await open(child("parent")), null);
+  h.deps.settings = settings;
+  await assert.rejects(open(child("parent")), refusal);
+});
+
 test("the plugin adds the instructions after what other plugins added, and always its tools", async (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "hb-auto-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   execFileSync("git", ["init", "-q"], { cwd });
   execFileSync("git", ["config", "remote.origin.url", REPO], { cwd });
   for (const automatic of [true, false]) {
-    let open: any;
+    const hooks: Record<string, any> = {};
     const cleanup = contribute({
       registerSettings: () => harness({ automatic, projects: MAPPED }).deps.settings,
-      addHook: (hook: string, handler: unknown) => (hook === "agent.open.before" ? (open = handler) : 0),
+      addHook: (hook: string, handler: unknown) => (hooks[hook] = handler),
       handle: () => {},
     } as any) as () => void;
     try {
       const request = { ...session({ cwd }), tools: ["theirs"], appendSystemPrompt: ["first"] };
       const paseo = { hosts: { list: never } };
-      const result = await open({ request }, { paseo, signal: new AbortController().signal });
+      const signal = new AbortController().signal;
+      const open = (extra: object = {}) => hooks["agent.open.before"]({ request: { ...request, ...extra } }, { paseo, signal });
+      const result = await open();
       assert.equal(result.tools.length, 3);
       assert.deepEqual(result.appendSystemPrompt, automatic ? ["first", INSTRUCTIONS] : ["first"]);
+      if (!automatic) continue;
+
+      // A dry run is no pick; a real call is, also when it fails, as here.
+      const pick = (dryRun: boolean) =>
+        result.tools[1].execute({ dryRun }, { agent: { id: "parent", cwd, workspaceId: "w" }, paseo: { hosts: { list: async () => Promise.reject(new Error("no")) } }, signal });
+      const start = () => open({ agentId: "child", labels: { "paseo.parent-agent-id": "parent" } });
+      await pick(true);
+      await assert.rejects(start(), refusal);
+      await hooks["agent.close.after"]({ agent: { id: "parent" } });
+      await open();
+      await pick(false);
+      assert.equal((await start()).tools.length, 3);
     } finally {
       cleanup();
     }

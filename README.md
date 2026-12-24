@@ -31,7 +31,7 @@ Ask an agent to have another agent do the work, on whichever machine is least bu
 
 Off by default. With `"automatic": true` in the [settings](#setup), every agent that opens in a repository of the project map gets standing instructions: call `pick_host` before starting another agent with Paseo's `create_agent`, start it where that says, and call `release_host` afterwards. You do not have to ask.
 
-- It works through the agent that starts another one, and that agent can fail to follow its instructions. Paseo has no way for a plugin to move a new agent to another host.
+- It works through the agent that starts another one: Paseo has no way for a plugin to move a new agent to another host. If that agent calls `create_agent` without `pick_host`, the start is refused once, with a reminder. When it tries again the start goes through, also without `pick_host`, and it is not reminded again for 30 minutes. An agent you start yourself is never refused.
 - It does not cover an agent you start yourself in the app, where you choose the host, a sub-agent that a provider runs inside its own session, or an agent that is already running. Use [the app panel](#the-app-panel) for the first.
 - An agent is told to follow you when you name a host, and to stay on this machine for work that needs something only this machine has, or whose commits you do not allow it to push.
 - The instructions are given when an agent's session opens, so an open one keeps what it had until it is reopened. Settings are read each time.

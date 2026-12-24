@@ -46,6 +46,22 @@ Open:
 
 Smaller findings from the review of the 0.2.0 safety changes are listed on [pull request 7](https://github.com/bearyjd/paseo-host-balancer/pull/7).
 
+## Automatic balancing
+
+Checked live on 2026-12-24 with a separate Paseo 0.22.4 daemon on one Linux machine, in a small test repository. Each caller was asked to start one other agent with `create_agent`. The request did not mention `pick_host` or hosts. The table counts the callers that called `pick_host` before an agent was started.
+
+| Version | Claude | Codex |
+| --- | --- | --- |
+| Automatic off | 0 of 4 | 0 of 4 |
+| Instructions, first wording | 4 of 4 | 1 of 4 |
+| Instructions, second wording | 4 of 4 | 3 of 8 |
+| With one refusal as a reminder | 4 of 4 | 6 of 8 |
+| With a stricter reminder, as shipped | 4 of 4 | 8 of 8 |
+
+In the last row one of the eight Codex callers needed the reminder. A refused start left no agent in the daemon's list.
+
+No remote host was connected, so every pick chose the local host. Not checked: an automatic start on a remote host, longer tasks, other providers, and how often an agent calls `release_host` afterwards.
+
 ## 0.2.0 checks
 
 | Check | Result |

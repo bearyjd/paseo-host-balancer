@@ -385,7 +385,7 @@ export async function pickHost(
 }
 
 /** The tool Paseo attaches to agent sessions. */
-export function createPickHostTool(deps: PickDeps) {
+export function createPickHostTool(deps: PickDeps, onPick: (agentId: string) => void = () => {}) {
   return defineAgentTool({
     name: TOOL_NAME,
     title: "Pick a host for a new agent",
@@ -398,6 +398,7 @@ export function createPickHostTool(deps: PickDeps) {
         return { text: `Nothing was started: invalid input: ${parsed.error.message}`, isError: true };
       }
       const caller = { id: agent.id, cwd: agent.cwd, workspaceId: agent.workspaceId };
+      if (!parsed.data.dryRun) onPick(agent.id);
       const result = await pickHost({ ...deps, paseo }, parsed.data, caller, signal);
       return { text: result.message, structuredContent: result, isError: !result.ok };
     },
