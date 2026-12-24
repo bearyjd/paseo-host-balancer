@@ -42,15 +42,21 @@ export async function finishedOverview(ask: () => Promise<Overview>, wanted: () 
   return overview;
 }
 
+const CHECK = "check the agents on every host before pressing again.";
+
+/** While the status of a start whose request failed is not known either. */
+export const unsettledSend = (sendError: string) =>
+  `The start request failed: ${sendError}\nWhether it arrived is not known yet: ${CHECK}`;
+
 /** For a start the plugin does not know. A request it refused never got there, so say why. */
 export function unknownStart(sendError: string | undefined): string {
-  // A request that failed most likely never arrived, so it is not said that an agent may run.
   if (sendError !== undefined) {
-    const check = "The plugin has no record of this start. Check the agent list before pressing again.";
-    return `The start request failed: ${sendError}\n${check}`;
+    // A request that failed may still have arrived, or be on its way.
+    const why = "The plugin has no record of this start, but the request may still arrive";
+    return `The start request failed: ${sendError}\n${why}: ${CHECK}`;
   }
   return (
     "The plugin has no record of this start, so its outcome is no longer known. " +
-    "An agent may have been started: check the agents on every host before pressing again."
+    `An agent may have been started: ${CHECK}`
   );
 }

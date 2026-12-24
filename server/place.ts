@@ -70,13 +70,13 @@ const CANCEL_GRACE_MS = 10_000;
 export const CLEANUP_TIMEOUT_MS = 30_000;
 /**
  * The longest a start can take from its first record: both creates, each with its cancel grace and
- * lookup, the change of base and the base branch's removal, the HEAD check, both archives, and a
- * minute to spare.
+ * lookup, the change of base and the base branch's removal, the HEAD check, both archives and the
+ * listing after them, and a minute to spare.
  */
 export const LONGEST_START_MS =
   2 * (CREATE_TIMEOUT_MS + CANCEL_GRACE_MS + CLEANUP_TIMEOUT_MS) +
   3 * VERIFY_DEADLINE_MS +
-  2 * CLEANUP_TIMEOUT_MS +
+  3 * CLEANUP_TIMEOUT_MS +
   60_000;
 
 // Fixed scripts: nothing is interpolated into them (baseBranch() puts hex into its own). A terminal is a TTY, so both git and ssh are told not
@@ -280,6 +280,11 @@ async function fail(
   cleanup.failed.push(...ledger.unverified);
   if (cleanup.failed.length === 0 && !ledger.unlisted) {
     try {
+      const { record } = ledger;
+      // A host that could not save an archive may still report success.
+      if (api && record && (await bounded(clock, stillListed(api, record), CLEANUP_TIMEOUT_MS))) {
+        throw new Error("the host still lists its workspace");
+      }
       completeRecord(deps, ledger);
     } catch (why) {
       deps.log?.(`could not clear the record of the start ${ledger.record?.nonce}: ${describe(why)}`);
@@ -339,13 +344,27 @@ async function onHost<T>(
 
 /**
  * Looks for a workspace a failed create may have left: by the chosen id, or by the random
- * worktree directory name in case the host did not keep the id.
+ * worktree directory name in case the host did not keep the id. What it returns is archived.
  */
 async function findWorkspace(api: PaseoApi, workspaceId: string, slug: string): Promise<string[]> {
   const entries = await listWorkspaces(api);
   return entries
     .filter((entry) => entry.id === workspaceId || entry.workspaceDirectory?.split("/").pop() === slug)
     .map((entry) => entry.id);
+}
+
+/**
+ * Whether anything on the host could still be the workspace of a record. Wider than
+ * findWorkspace(), because a match only keeps the record.
+ */
+export async function stillListed(api: PaseoApi, { workspaceId, nonce }: StartRecord): Promise<boolean> {
+  const entries = await listWorkspaces(api);
+  return entries.some(
+    (entry) =>
+      entry.id === workspaceId ||
+      entry.workspaceDirectory?.split("/").pop() === nonce ||
+      entry.metadata?.[NONCE_KEY] === nonce,
+  );
 }
 
 /** Every workspace on the host `api` talks to, the background ones too. */

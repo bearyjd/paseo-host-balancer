@@ -13,7 +13,15 @@ import {
   type Overview,
   type StartResult,
 } from "../shared/rpc.ts";
-import { finishedOverview, hostTitle, isProviderModel, loadLines, newRequestId, unknownStart } from "./format.ts";
+import {
+  finishedOverview,
+  hostTitle,
+  isProviderModel,
+  loadLines,
+  newRequestId,
+  unknownStart,
+  unsettledSend,
+} from "./format.ts";
 
 const POLL_MS = 1000;
 
@@ -24,6 +32,9 @@ const POLL_MS = 1000;
 const RUNNING = Symbol.for("paseo-host-balancer.running-starts");
 const realm = globalThis as unknown as Record<symbol, Map<string, string> | undefined>;
 const running = (realm[RUNNING] ??= new Map<string, string>());
+/** Why a start's request failed, by request id, while it is not known whether it arrived. */
+const FAILED = Symbol.for("paseo-host-balancer.failed-sends");
+const failed = (realm[FAILED] ??= new Map<string, string>());
 /** The last provider and mode used, for the next time the panel opens. */
 const lastUsed = { provider: "", modeId: "" };
 
@@ -40,9 +51,9 @@ export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspac
   const [provider, setProvider] = useState(lastUsed.provider);
   const [modeId, setModeId] = useState(lastUsed.modeId);
   /** The press being handled, and whether the plugin has had the request. */
-  const [job, setJob] = useState<{ requestId: string; sent: boolean; sendError?: string } | null>(() => {
+  const [job, setJob] = useState<{ requestId: string; sent: boolean; sendError?: string | undefined } | null>(() => {
     const requestId = running.get(workspaceId);
-    return requestId ? { requestId, sent: true } : null;
+    return requestId ? { requestId, sent: true, sendError: failed.get(requestId) } : null;
   });
   const [result, setResult] = useState<StartResult | null>(null);
   const [trouble, setTrouble] = useState("");
@@ -82,7 +93,11 @@ export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspac
       try {
         const status = await startStatus({ requestId: job.requestId });
         if (!alive) return;
+        // Running or done, so the request arrived.
+        if (status.state !== "unknown") failed.delete(job.requestId);
         if (status.state === "running") {
+          // It arrived after all: a new job without the error takes the warning away.
+          if (job.sendError !== undefined) return setJob({ requestId: job.requestId, sent: true });
           timer = setTimeout(poll, POLL_MS);
           return;
         }
@@ -104,6 +119,9 @@ export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspac
       } catch (error) {
         if (!alive) return;
         setTrouble(`Cannot ask how the start went: ${errorText(error)}`);
+        // A panel opened again while the request was in flight learns here that it failed.
+        const sendError = failed.get(job.requestId);
+        if (job.sendError === undefined && sendError !== undefined) return setJob({ ...job, sendError });
         timer = setTimeout(poll, POLL_MS * 3);
       }
     };
@@ -132,6 +150,7 @@ export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspac
     } catch (error) {
       // It may have arrived all the same; asking for its status tells.
       sendError = errorText(error);
+      failed.set(requestId, sendError);
     }
     setJob({ requestId, sent: true, ...(sendError === undefined ? {} : { sendError }) });
   }
@@ -252,6 +271,11 @@ export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspac
       >
         <Text style={buttonText(ready)}>{job ? "Starting..." : "Start on best host"}</Text>
       </Pressable>
+      {job?.sendError !== undefined ? (
+        <Text style={{ ...text, color: colors.statusWarning }} testID="hb-send-failed">
+          {unsettledSend(job.sendError)}
+        </Text>
+      ) : null}
       {trouble ? <Text style={{ ...text, color: colors.statusWarning }}>{trouble}</Text> : null}
       {result ? (
         <View style={card} testID="hb-result">

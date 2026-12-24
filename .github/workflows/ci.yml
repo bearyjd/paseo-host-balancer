@@ -2,15 +2,18 @@ name: ci
 
 on:
   pull_request:
+    # edited: a PR moved to another base is checked again.
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
 permissions:
   contents: read
 
-# Only pull request runs supersede each other. Every push to main has a group of its own.
+# Only pull request runs supersede each other. Every push to main has a group of its own, and so
+# does every edit: an edit of the text must not cancel the run that is checking the same commit.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  group: ci-${{ github.event.action != 'edited' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -27,4 +30,9 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
-      - run: npm test
+      # node --test succeeds when its pattern matches no file.
+      - name: npm test
+        shell: bash
+        run: |
+          npm test | tee "$RUNNER_TEMP/test.log"
+          grep -qE '^(#|ℹ) pass [1-9]' "$RUNNER_TEMP/test.log" || { echo "no tests ran"; exit 1; }

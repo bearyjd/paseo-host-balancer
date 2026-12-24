@@ -15,7 +15,7 @@ const { outputText } = ts.transpileModule(readFileSync(new URL("../client/Balanc
 type Answer = () => object;
 
 /** Evaluates the panel afresh and mounts it. */
-function openPanel(workspaceId: string, status: Answer) {
+function openPanel(workspaceId: string, status: Answer, send?: Answer) {
   const cells: any[] = [];
   let cursor = 0;
   let effects: (() => void)[] = [];
@@ -46,7 +46,7 @@ function openPanel(workspaceId: string, status: Answer) {
   };
   const calls = new Map<unknown, Answer>([
     [rpc.overviewRpc, () => ({ ok: false, error: "not read in this test" })],
-    [rpc.startRpc, () => ({ requestId: `sent-${++starts}` })],
+    [rpc.startRpc, send ?? (() => ({ requestId: `sent-${++starts}` }))],
     [rpc.startStatusRpc, status],
   ]);
   const jsx = (type: unknown, props: object) => ({ type, props });
@@ -131,5 +131,55 @@ test("a start the panel saw finish is not asked about again", async () => {
   const after = openPanel("wks_done", unknown);
   await after.settle();
   assert.equal(after.shown("hb-result"), "");
+  after.close();
+});
+
+const dropped = () => {
+  throw new Error("connection lost");
+};
+
+test("after a failed send, the warning to check every host stays while delivery is unknown", async () => {
+  // Neither the request nor the question about it gets through.
+  const before = openPanel("wks_dropped", dropped, dropped);
+  await before.pressStart();
+  assert.match(before.shown("hb-send-failed"), /connection lost.*every host/);
+  before.close();
+
+  const again = openPanel("wks_dropped", dropped);
+  await again.settle();
+  assert.match(again.shown("hb-send-failed"), /every host/);
+  again.close();
+
+  const told = openPanel("wks_dropped", unknown);
+  await told.settle();
+  assert.match(told.shown("hb-result"), /connection lost.*every host/);
+  told.close();
+});
+
+test("the warning after a failed send goes once the start is known to have arrived", async () => {
+  for (const [workspaceId, status] of [["wks_late", running], ["wks_over", done]] as const) {
+    const panel = openPanel(workspaceId, status, dropped);
+    await panel.pressStart();
+    await panel.settle();
+    assert.equal(panel.shown("hb-send-failed"), "", workspaceId);
+    panel.close();
+  }
+});
+
+test("a panel opened while the request is in flight warns when it then fails", async () => {
+  let fail = () => {};
+  const held = new Promise<never>((_, reject) => (fail = () => reject(new Error("timed out"))));
+  const before = openPanel("wks_flight", dropped, () => held);
+  await before.pressStart();
+  before.close();
+
+  let asked: () => object = running;
+  const after = openPanel("wks_flight", () => asked());
+  await after.settle();
+  fail();
+  asked = dropped;
+  // The next poll, a second after the last.
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  assert.match(after.shown("hb-send-failed"), /timed out.*every host/);
   after.close();
 });
