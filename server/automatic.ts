@@ -33,7 +33,7 @@ export const INSTRUCTIONS = [
 
 /** Paseo returns this text to the agent that called create_agent. */
 export const REMINDER = [
-  `no agent was started. Automatic host balancing is on here, and you have not called ${TOOL_NAME}.`,
+  `no agent was started. Automatic host balancing is on here, and ${TOOL_NAME} has not run for you.`,
   `Call ${TOOL_NAME} now, then create_agent with the serverId and workspaceId it returns.`,
   `For work that only reads, committed files are no reason to skip it: ${TOOL_NAME} only picks a host that has your commit.`,
   "Only if one of the exceptions in your host balancing instructions applies, call create_agent again as before.",
@@ -55,7 +55,7 @@ const isMapped = (projects: ProjectMap, repoKey: string) =>
 function canFollow({ capabilities }: Session): boolean {
   const { tools, appendSystemPrompt, disabledTools } = capabilities;
   // Without release_host, what pick_host makes on a remote host could not be cleaned up.
-  return tools && appendSystemPrompt && ![TOOL_NAME, RELEASE_TOOL_NAME].some((name) => disabledTools.includes(name));
+  return tools && appendSystemPrompt && ![TOOL_NAME, RELEASE_TOOL_NAME, "create_agent"].some((name) => disabledTools.includes(name));
 }
 
 /** One for the life of the plugin. */

@@ -98,6 +98,7 @@ test("no instructions for a session that cannot use them", async () => {
     session({}, { appendSystemPrompt: false }),
     session({}, { disabledTools: ["pick_host"] }),
     session({}, { disabledTools: ["release_host"] }),
+    session({}, { disabledTools: ["create_agent"] }),
   ]) {
     const h = harness();
     assert.equal(await ask(h.deps, opened), null);

@@ -272,6 +272,10 @@ export function failureText(placement: Extract<PrepareResult, { ok: false }>): s
     .join("\n");
 }
 
+/** Added when the picked remote host fell through. INSTRUCTIONS in automatic.ts names "no host qualifies". */
+const NO_HOST_LEFT =
+  "Now no host qualifies: this host was ruled out before. Do not start the agent here unless the user agrees.";
+
 /** Never throws: every failure is a result with ok false, and nothing falls back to the local host. */
 export async function pickHost(
   deps: PickDeps & Pick<Deps, "paseo">,
@@ -285,6 +289,7 @@ export async function pickHost(
   const { dryRun } = input;
   let chosenAt: number | null = null;
   let release = () => {};
+  let localRuledOut = false;
 
   const finish = (
     ok: boolean,
@@ -317,6 +322,7 @@ export async function pickHost(
     chosenAt = clock.now();
     const { choice, safety, target } = decision;
     if (!choice.chosen) return finish(false, choice.reason, choice);
+    localRuledOut = !choice.ranked.some(({ host }) => host.isLocal);
 
     const { host } = choice.chosen;
     const costs = `Costs, lowest wins: ${describeRanked(choice)}.`;
@@ -360,6 +366,7 @@ export async function pickHost(
         `Nothing was started. ${hostName(host)} was picked, and there is no fallback to another host.`,
         choice.reason,
         failureText(placement),
+        ...(localRuledOut ? [NO_HOST_LEFT] : []),
       ];
       return finish(false, message.join("\n"), choice, placement);
     }
@@ -381,7 +388,7 @@ export async function pickHost(
   } catch (error) {
     release();
     const why = signal.aborted ? "the call was cancelled" : errorText(error);
-    return finish(false, `Nothing was started: ${why}.`);
+    return finish(false, [`Nothing was started: ${why}.`, ...(localRuledOut ? [NO_HOST_LEFT] : [])].join("\n"));
   }
 }
 

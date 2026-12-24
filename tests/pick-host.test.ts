@@ -10,6 +10,7 @@ import {
   type PickDeps,
   type PickResult,
 } from "../server/pick-host.ts";
+import { INSTRUCTIONS } from "../server/automatic.ts";
 import { createRecentPlacements } from "../server/recent.ts";
 import { createRecovery } from "../server/recover.ts";
 import { systemClock } from "../server/system.ts";
@@ -409,6 +410,20 @@ test("when no host qualifies nothing is started and every reason is given", asyn
   assert.match(text, /desk \(100 MB available/);
   assert.match(text, /tower \(200 MB available/);
   assert.equal(h.made("worktree").length, 0);
+});
+
+test("a remote pick that falls through says when this host was ruled out before", async () => {
+  // The words that the instructions of automatic balancing tell an agent to stop at.
+  assert.match(INSTRUCTIONS, /if it says that no host qualifies, start nothing/);
+  const failures: Options[] = [{ worktreeHead: "c".repeat(40) }, { later: { status: " M file\0" } }];
+  for (const failure of failures) {
+    const short = await harness({ local: { availableMb: 100 }, ...failure }).call();
+    assert.equal(short.output.isError, true);
+    assert.match(short.text, /no host qualifies: this host was ruled out before/);
+    const busy = await harness({ ...busyLocal, ...failure }).call();
+    assert.equal(busy.output.isError, true);
+    assert.doesNotMatch(busy.text, /no host qualifies/);
+  }
 });
 
 test("a host that never connected is skipped by name", async () => {
