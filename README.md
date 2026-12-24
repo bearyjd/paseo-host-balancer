@@ -115,7 +115,7 @@ A later run of the plugin goes through the records it finds. Paseo gives a plugi
 
 - its host is online and its daemon is 0.22 or later;
 - exactly one workspace there carries the record's random mark, in a `hb-...` directory;
-- it holds no agent but the one the record names, and that agent is not starting, running or waiting for a permission;
+- it holds no agent but the one the record names, and that agent is not starting, running or waiting for a permission, and is not waiting on background work or on an agent it started;
 - the remote daemon does not refuse, for example over a file that is not committed.
 
 Otherwise it is left alone, the record is kept, the plugin log says why, and the next run tries again. A record of which the host has nothing left is removed. The local branch in the mapped checkout stays, as with any archive.

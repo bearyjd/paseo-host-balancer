@@ -183,6 +183,14 @@ test("the workspace a record names is archived, with its finished agent, and the
   }
 });
 
+test("an agent with only a heartbeat left is finished", async () => {
+  const backgroundWork = { count: 1, runningCount: 0, heartbeatCount: 1 };
+  for (const extra of [{ backgroundWork }, { waitingOn: 0, backgroundWork: { count: 1 } }]) {
+    const h = await recoverFrom({ agents: [agent(extra)] });
+    assert.deepEqual(h.archived, ["archive wks_made"]);
+  }
+});
+
 test("anything not confirmed, or not finished, is left alone, kept and logged", async () => {
   const cases: [string, Host, RegExp][] = [
     ["same id, no nonce", { workspaces: [workspace({ metadata: {} })] }, /does not confirm/],
@@ -201,6 +209,9 @@ test("anything not confirmed, or not finished, is left alone, kept and logged", 
     ["starting", { agents: [agent({ status: "initializing" })] }, /still at work/],
     ["in a turn", { agents: [agent({ activeTurn: {} })] }, /still at work/],
     ["asking", { agents: [agent({ pendingPermissions: [{}] })] }, /still at work/],
+    ["waiting", { agents: [agent({ waitingOn: 1 })] }, /still at work/],
+    ["background work", { agents: [agent({ backgroundWork: { count: 1, runningCount: 1 } })] }, /still at work/],
+    ["unsplit background work", { agents: [agent({ backgroundWork: { count: 1 } })] }, /still at work/],
     ["refused", { refuse: "1 file is not committed" }, /1 file is not committed/],
     ["old daemon", { version: "0.21.5" }, /0\.22 or later/],
     ["offline", { status: "offline" }, /not online/],

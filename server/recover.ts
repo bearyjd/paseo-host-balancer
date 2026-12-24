@@ -67,7 +67,11 @@ async function recover(deps: RecoveryDeps, api: PaseoApi, record: StartRecord, s
   for (const agent of agents) {
     if (agent.workspaceId !== workspace.id || agent.archivedAt) continue;
     if (agent.id !== record.agentId) throw new Error("an agent that the record does not name is in it");
-    if (!FINISHED.includes(agent.status) || agent.activeTurn || agent.pendingPermissions.length > 0) {
+    // An idle agent may still wait on a background shell or on an agent it started. The daemon's
+    // archive check does not look at this. A daemon that sends no waitingOn sends only the work.
+    const work = agent.backgroundWork;
+    const waitingOn = agent.waitingOn ?? work?.runningCount ?? work?.count ?? 0;
+    if (!FINISHED.includes(agent.status) || agent.activeTurn || agent.pendingPermissions.length > 0 || waitingOn > 0) {
       throw new Error(`its agent is still at work (${agent.status})`);
     }
   }
