@@ -1,15 +1,15 @@
 # Version 1 results
 
-Run on 2026-12-23 against commit `e5c61aa`, the last commit that changes code. Paseo 0.22.1 on two Linux hosts: a **local host** with 20 CPUs, busy with other work and with its swap full, and a **remote host** with 8 CPUs, mostly idle. The plugin ran in a throwaway Paseo home on the local host, listening on loopback with the relay off.
+Run on 2026-12-23 against commit `e5c61aa`. Test 6 was run again afterwards at `148d180`, which changes only the `localPreference` default (0.85 to 0.25), one unit test and docs. Paseo 0.22.1 on two Linux hosts: a **local host** with 20 CPUs, busy with other work and with its swap full, and a **remote host** with 8 CPUs, mostly idle. The plugin ran in a throwaway Paseo home on the local host, listening on loopback with the relay off.
 
-**Seven of the eight acceptance tests passed. Test 6 failed.** Some runs used a `localPreference` below the shipped 0.85, and each of those says so.
+**All eight acceptance tests passed.** Test 6 failed at first, with a `localPreference` of 0.85, and passed once the default went back to 0.25. Runs below that name 0.25 used what is now the default. The other live runs used 0.85 and were not repeated, apart from the dry run.
 
 ## Automated checks
 
 | Check | Result |
 | --- | --- |
 | Typecheck, server and client | No errors. |
-| `npm test` | 210 pass, 0 fail, 0 skipped. |
+| `npm test` | 212 pass, 0 fail, 0 skipped (at `148d180`). |
 | Guards added after review | Each was removed or broken in a scratch copy: all 19 mutants made a test fail. |
 
 ## Acceptance tests
@@ -21,7 +21,7 @@ Run on 2026-12-23 against commit `e5c61aa`, the last commit that changes code. P
 | 3 | A dirty tree, an unpushed commit and a detached HEAD are each refused for remote | Pass |
 | 4 | A repository missing from the project map is refused for remote | Pass |
 | 5 | An unreachable registered host is skipped at the 5 s deadline and named | Pass |
-| 6 | Five calls in a row do not all choose the same host when both qualify | **Fail** |
+| 6 | Five calls in a row do not all choose the same host when both qualify | Pass, at the second attempt |
 | 7 | Claude and Codex agents both complete a call and leave nothing but the probe workspace | Pass, with `localPreference` 0.25 |
 | 8 | The button in the web app starts an agent, and the panel's numbers match SSH | Pass |
 
@@ -29,13 +29,15 @@ Run on 2026-12-23 against commit `e5c61aa`, the last commit that changes code. P
 
 Hand calculations just before and after the call gave 0.975 and 0.963 for the local host and 0.130 and 0.124 for the remote one. Both gaps were under 0.85, so the local host should win. The plugin chose it (0.96 against 0.13) in 486 ms, and nothing new appeared on either host. The gap was close to the threshold.
 
+A dry run at the 0.25 default matched too: hand costs 0.380 for the local host and 0.046 for the remote one, and the plugin chose the remote host in 495 ms.
+
 An earlier dry run, the first ever on that remote host, **did create something**: the background probe workspace and the project for it, because neither existed yet. Its hand calculations fell on both sides of the threshold, so it settled nothing.
 
 ### 2. Remote placement
 
 With the panel's button, the agent started in a new worktree on the remote host, ran `git rev-parse HEAD` and replied with the local HEAD. The prompt did not contain the hash. The Claude and Codex runs of test 7 got the same hash from their remote agents.
 
-At the shipped `localPreference` the local host would have been chosen at that moment (cost 0.60 against 0.06).
+That run used 0.25, now the default (cost 0.60 against 0.06).
 
 ### 3 and 4. Refusals
 
@@ -53,13 +55,13 @@ The working trees were unchanged and nothing was created on the remote host.
 - A registration pointing at a closed port was skipped and named ("has never connected") in a choice of 323 ms. The live remote host was still chosen.
 - A third daemon with its processes suspended was skipped with "no reading within 5 s". The probe stopped at 5 s; the **whole choice took 5.18 s**.
 
-### 6. Spreading five calls: failed
+### 6. Spreading five calls
 
-At shipped settings, five separate calls within 81 s, with the local load between 20 and 29 from other work, chose remote, remote, remote, remote, local. An earlier run chose local, local, local, remote, local, after three forced remote placements had skewed the recent counts. Two runs of four calls at similar load all chose remote.
+**First attempt, `localPreference` 0.85: failed.** Live results were mixed, but only because of outside load on the local host. With both hosts idle, the scoring gives five local picks in a row for this pair.
 
-Those mixed results came from the outside load. With both hosts idle, the shipped scoring code gives **five local picks in a row**, for this pair and for a 20 CPU against an 8 CPU host with no memory in use. The test is therefore not claimed as passed.
+**Second attempt, at the 0.25 default: passed.** Both hosts were idle (`load1` 0.25 on the local host, 0.0 on the remote one). One Claude agent made five real calls in about 17 s, which chose remote, local, local, local, remote. Its two remote workspaces were then archived with `release_host`. This was one run.
 
-The settings were not changed, so that the tested code stayed the shipped code. It is a choice for the owner: with `localPreference` at 0.85, the fifth idle call goes remote if `recentPlacementLoad` is above 2.23 for this pair's memory and swap, or above 4.25 with no memory or swap difference. Both figures are computed, not measured, and `recentPlacementLoad` 2 is the current default. Lowering `localPreference` also works, but [tuning](tuning.md) shows it picking the slower host more often.
+A unit test now checks that five calls on two idle hosts do not all stay local at the default settings. It fails at 0.85.
 
 ### 7. Claude and Codex
 
@@ -101,7 +103,6 @@ Still open:
 
 | Severity | Finding |
 | --- | --- |
-| Medium | Test 6, above. |
 | Medium, partly addressed | A repository's `paseo.json` scripts run on the remote host. This is documented, but there is no opt-in or refusal. |
 | Medium, partly addressed | A plugin reload or daemon restart during a remote start can leave a worktree or agent behind. Ids are logged; nothing cleans them up. |
 | Low | The `pick_host` answer tells every caller that unattended work needs `auto` for Claude or `full-access` for Codex, including a caller that is itself restricted. Only a sentence asks it not to exceed what the user granted. |
