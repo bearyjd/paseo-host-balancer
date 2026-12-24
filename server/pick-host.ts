@@ -34,7 +34,7 @@ export const RELEASE_TOOL_NAME = "release_host";
 /** Listing hosts asks the daemon only, so it has a short limit of its own. */
 export const LIST_HOSTS_TIMEOUT_MS = 10_000;
 
-async function listHosts(clock: Deps["clock"], paseo: Deps["paseo"], signal: AbortSignal) {
+export async function listHosts(clock: Deps["clock"], paseo: Deps["paseo"], signal: AbortSignal) {
   try {
     return await bounded(clock, paseo.hosts.list(), LIST_HOSTS_TIMEOUT_MS, signal);
   } catch (error) {

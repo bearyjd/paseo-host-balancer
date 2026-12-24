@@ -1,0 +1,63 @@
+// The changes the setup screen makes to the stored settings. Each keeps everything it was not
+// asked to change. Imported by the app. Tests: tests/map-edit.test.ts
+import { normalizeRemoteUrl } from "./repo-url.ts";
+import type { BalancerSettings, ProjectHost, ProjectMap } from "./types.ts";
+
+export type Edit = { ok: true; values: BalancerSettings } | { ok: false; error: string };
+
+const refused = (error: string): Edit => ({ ok: false, error });
+
+/** The map keys that name url's repository. A key that is no repository URL matches only itself. */
+function keysFor(projects: ProjectMap, url: string): string[] {
+  const repo = normalizeRemoteUrl(url);
+  return Object.keys(projects).filter((key) => key === url || (repo !== null && normalizeRemoteUrl(key) === repo));
+}
+
+/** Whether a host, known by these labels, already has an entry for url's repository. */
+export function isMapped(projects: ProjectMap, url: string, labels: readonly string[]): boolean {
+  return keysFor(projects, url).some((key) => labels.some((label) => Object.hasOwn(projects[key]!, label)));
+}
+
+export function mapEntries(projects: ProjectMap): (ProjectHost & { url: string; label: string })[] {
+  return Object.keys(projects).flatMap((url) =>
+    Object.keys(projects[url]!).map((label) => ({ ...projects[url]![label]!, url, label })),
+  );
+}
+
+/** Adds under the first label. Never replaces, and never sets allowScripts. */
+export function addEntry(
+  values: BalancerSettings,
+  add: { url: string; labels: readonly string[]; path: string },
+): Edit {
+  const { url, labels, path } = add;
+  const [label] = labels;
+  if (label === undefined) return refused("the host has no label");
+  // The settings schema drops this key, so the save would succeed without the entry.
+  if (label === "__proto__") return refused('a host labelled "__proto__" cannot be in the map');
+  if (normalizeRemoteUrl(url) === null) return refused("this is not a repository URL");
+  if (isMapped(values.projects, url, labels)) {
+    return refused("this host already has an entry for this repository; remove it first");
+  }
+  const key = keysFor(values.projects, url)[0] ?? url;
+  // key is a repository URL, so it cannot name a member every object has.
+  const projects = { ...values.projects, [key]: { ...values.projects[key], [label]: { path, tools: [] } } };
+  return { ok: true, values: { ...values, projects } };
+}
+
+/** Removes this label's entry from every key form of the repository. */
+export function removeEntry(values: BalancerSettings, url: string, label: string): Edit {
+  const projects = { ...values.projects };
+  const keys = keysFor(projects, url).filter((key) => Object.hasOwn(projects[key]!, label));
+  if (keys.length === 0) return refused("the map has no such entry");
+  for (const key of keys) {
+    const { [label]: _removed, ...others } = projects[key]!;
+    if (Object.keys(others).length > 0) projects[key] = others;
+    else delete projects[key];
+  }
+  return { ok: true, values: { ...values, projects } };
+}
+
+export const setAutomatic = (values: BalancerSettings, automatic: boolean): Edit => ({
+  ok: true,
+  values: { ...values, automatic },
+});

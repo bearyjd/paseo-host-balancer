@@ -83,8 +83,23 @@ Reading a remote host's load needs one background workspace there, titled `host-
 ## Setup
 
 1. Connect the other host to your daemon, and give it a label.
-2. Clone the repository on it.
-3. Write the project map to `<paseo home>/plugin-settings/host-balancer/host-balancer.json`:
+2. Clone the repository on it, and add both checkouts to Paseo as projects.
+3. In the app, open the "Host balancer" settings screen and press **Add** next to the repository. The same screen turns automatic balancing on or off.
+
+The screen suggests a git project that is on this host and on a connected one with the same project key. It asks each daemon for its project list: it scans no disk and runs no command on a remote host. The map key is made from the local checkout's remote URL. A host that is offline, older than 0.22, without a label or with a shared label, or that does not answer, is named with that reason. At most 100 suggestions are listed for one host and 200 in all.
+
+**Remove** asks once more, then takes that host's entry for the repository out of the map. Nothing on a host is deleted. If the settings were changed elsewhere since the screen read them, nothing is saved and it shows them again.
+
+What the screen does not do:
+
+- It does not clone anything or create a project.
+- It does not test an entry. The mapped checkout is checked before each start there, and a wrong entry is refused then (see [the `pick_host` tool](#the-pick_host-tool)).
+- It does not set `tools`, `allowScripts` or `tuning`, and it does not change an entry. It shows `allowScripts` but cannot turn it on.
+- It does not replace invalid settings. Correct the file.
+
+### The settings file
+
+The screen writes `<paseo home>/plugin-settings/host-balancer/host-balancer.json`, which you can also edit by hand:
 
 ```json
 {
@@ -135,7 +150,7 @@ A plugin reload, an update or a daemon restart during a remote start can leave a
 
 Before it asks a remote host to create a worktree or an agent, the plugin records the start in `<paseo home>/plugin-data/host-balancer/starts/`, one file per start, holding ids and a time only, readable by its owner only. `<paseo home>` is `PASEO_HOME`, or `~/.paseo`. The record is removed when the start completes or its cleanup succeeds. A workspace that `pick_host` has returned is complete and is never treated as left over. A file that does not hold a valid record is renamed to `.corrupt` and ignored. One that only cannot be read for now is left as it is.
 
-A later run of the plugin goes through the records it finds. Paseo gives a plugin no access when it starts, so this begins the first time an agent opens a session or takes a turn, or the app panel asks for something. A record is not touched until it is nearly nine minutes old, because the old start may still be running. Then the recorded workspace is archived, without force, only if:
+A later run of the plugin goes through the records it finds. Paseo gives a plugin no access when it starts, so this begins the first time an agent opens a session or takes a turn, or the app panel or the settings screen's search asks for something. A record is not touched until it is nearly nine minutes old, because the old start may still be running. Then the recorded workspace is archived, without force, only if:
 
 - its host is online and its daemon is 0.22 or later;
 - exactly one workspace there carries the record's random mark, in a `hb-...` directory;
