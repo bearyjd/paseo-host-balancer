@@ -72,7 +72,7 @@ function harness(options: Options = {}) {
           metadata: request.metadata,
           workspaceDirectory: `/trees/${request.source.worktreeSlug ?? "probe"}`,
         });
-        return { id, agents: { create: createAgent("remote", id) } };
+        return { id, agents: { create: createAgent("remote", id) }, setBaseBranch: async ({ baseRef }: { baseRef: string }) => ({ baseRef }) };
       },
       archive: async (id: string) => {
         archived.push(id);

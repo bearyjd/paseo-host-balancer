@@ -146,7 +146,7 @@ function fleet(specs: Record<string, HostSpec>, options: Options = {}) {
           const directory = `/trees/${request.source.worktreeSlug ?? "probe"}`;
           host.workspaces.set(id, { id, workspaceDirectory: directory, metadata: request.metadata });
           await at(kind);
-          return { id, agents: { create: createAgent(host.agents, id) } };
+          return { id, agents: { create: createAgent(host.agents, id) }, setBaseBranch: async ({ baseRef }: { baseRef: string }) => ({ baseRef }) };
         },
         archive: async (id: string, ...rest: unknown[]) => {
           assert.deepEqual(rest, [], "an archive is never forced");

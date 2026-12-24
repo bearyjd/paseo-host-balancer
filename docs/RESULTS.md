@@ -36,7 +36,6 @@ Open:
 | Low | Archiving runs the `worktree.teardown` of the file then in the worktree, which the agent may have changed. |
 | Low | The mapped checkout can change between its check and the create. |
 | Low | A dry run does not look at the remote checkout. |
-| Low | A remote workspace's Paseo base is a branch that is deleted after the create, so comparing with the base does not work there. |
 | Limit | Anything that can write `.git/config` can make the plugin's `git` calls run commands. |
 | Limit | A secret in an error text that matches none of the redaction patterns is passed on. |
 

@@ -97,7 +97,7 @@ function harness(options: Options = {}) {
         const directory = request.source.worktreeSlug ?? "probe";
         workspaces.set(id, { id, title: request.title, workspaceDirectory: `/trees/${directory}`, metadata: request.metadata });
         await at(kind);
-        return { id };
+        return { id, setBaseBranch: async ({ baseRef }: { baseRef: string }) => ({ baseRef }) };
       },
       archive: async (id: string, ...rest: unknown[]) => {
         await at(`archive`);
@@ -426,7 +426,7 @@ test("a failed step returns isError with the step report, archives and records n
   assert.equal(result.ok, false);
   assert.equal(result.target, null);
   assert.match(text, /no fallback to another host/);
-  assert.match(text, /connect ok in \d+ ms; checkout ok in \d+ ms; fetch ok in \d+ ms; base ok in \d+ ms; worktree ok in \d+ ms; drop base ok in \d+ ms; verify failed/);
+  assert.match(text, /connect ok in \d+ ms; checkout ok in \d+ ms; fetch ok in \d+ ms; base ok in \d+ ms; worktree ok in \d+ ms; set base ok in \d+ ms; drop base ok in \d+ ms; verify failed/);
   assert.match(text, /Archived: workspace wks_/);
   assert.deepEqual(h.worktreesLeft(), []);
   assert.equal(h.deps.recent.count("srv-remote", 60_000), 0);

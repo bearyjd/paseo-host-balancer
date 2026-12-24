@@ -70,11 +70,12 @@ const CANCEL_GRACE_MS = 10_000;
 export const CLEANUP_TIMEOUT_MS = 30_000;
 /**
  * The longest a start can take from its first record: both creates, each with its cancel grace and
- * lookup, the base branch's removal, the HEAD check, both archives, and a minute to spare.
+ * lookup, the change of base and the base branch's removal, the HEAD check, both archives, and a
+ * minute to spare.
  */
 export const LONGEST_START_MS =
   2 * (CREATE_TIMEOUT_MS + CANCEL_GRACE_MS + CLEANUP_TIMEOUT_MS) +
-  2 * VERIFY_DEADLINE_MS +
+  3 * VERIFY_DEADLINE_MS +
   2 * CLEANUP_TIMEOUT_MS +
   60_000;
 
@@ -572,8 +573,14 @@ async function prepareOn(
       ledger.created.push({ ...wanted, id: handle.id });
       return handle;
     });
+    // Paseo keeps refName as the base it compares with, so move that off the branch before the
+    // branch is deleted. A full ref is taken as exactly that, and the fetch has brought it.
+    await step(clock, ledger.steps, "set base", async () => {
+      signal.throwIfAborted();
+      const baseRef = `refs/remotes/origin/${repo.branch}`;
+      await bounded(clock, workspace.setBaseBranch({ baseRef }), VERIFY_DEADLINE_MS, signal);
+    });
   } finally {
-    // Paseo needs it only while it makes the worktree.
     await dropBase(deps, api, probeId, input, base, ledger.steps);
   }
 
@@ -596,8 +603,8 @@ async function prepareOn(
 
 /**
  * A check of the mapped checkout, the fetch (when fetchFirst), then a new worktree workspace at the
- * pushed commit repo.head, made from the mapped checkout on a branch of its own (cut from a base
- * branch that lasts only for the create), then a fixed `git rev-parse HEAD` in it, which must equal
+ * pushed commit repo.head, made from the mapped checkout on a branch of its own (cut from a
+ * temporary base branch, then given origin's repo.branch as its base), then a fixed `git rev-parse HEAD` in it, which must equal
  * repo.head. Never uses the existing checkout as the agent's workspace. Without
  * fetchFirst the create fails when the checkout does not have the commit yet. Starts no agent, so
  * it also serves a tool that only picks a host.

@@ -62,6 +62,7 @@ function harness(faults: Faults = {}) {
   const agents = new Set<string>();
   const creates: { workspace: any[]; agent: any[] } = { workspace: [], agent: [] };
   const commands: { workspaceId: string; command: RemoteCommand }[] = [];
+  const bases: { workspaceId: string; baseRef: string }[] = [];
   const at = async (point: string) => {
     log.push(point);
     await faults.at?.(point);
@@ -99,7 +100,12 @@ function harness(faults: Faults = {}) {
             : `/trees/${options.source.worktreeSlug}`,
         });
         await at("workspace");
-        return { id, agents: { create: createAgent } };
+        const setBaseBranch = async ({ baseRef }: { baseRef: string }) => {
+          bases.push({ workspaceId: id, baseRef });
+          await at("set base");
+          return { baseRef };
+        };
+        return { id, agents: { create: createAgent }, setBaseBranch };
       },
       list: async (options: any) => {
         await at("list");
@@ -180,7 +186,7 @@ function harness(faults: Faults = {}) {
         : { exitCode: 0, lines: faults.verifyLines ?? [HEAD, ""] };
     },
   };
-  return { deps, log, workspaces, agents, creates, commands, records };
+  return { deps, log, workspaces, agents, creates, commands, bases, records };
 }
 
 const input: RemotePlacementInput = {
@@ -251,11 +257,14 @@ test("a remote placement: fetch, worktree from the commit, HEAD check, then the 
     "fetch",
     "base",
     "workspace",
+    "set base",
     "drop",
     "verify",
     "agent",
     "dispose remote",
   ]);
+  // Off the temporary branch, which Paseo would otherwise keep as the base after it is deleted.
+  assert.deepEqual(h.bases, [{ workspaceId: result.workspaceId, baseRef: "refs/remotes/origin/main" }]);
 
   const [, fetch, base, drop, verify] = h.commands;
   assert.equal(fetch!.workspaceId, "wks_probe");
@@ -295,7 +304,9 @@ test("a remote placement: fetch, worktree from the commit, HEAD check, then the 
   });
   assert.deepEqual(
     result.steps.map((s) => [s.step, s.ok]),
-    ["connect", "checkout", "fetch", "base", "worktree", "drop base", "verify", "agent"].map((s) => [s, true]),
+    ["connect", "checkout", "fetch", "base", "worktree", "set base", "drop base", "verify", "agent"].map(
+      (s) => [s, true],
+    ),
   );
 });
 
@@ -309,7 +320,7 @@ test("preparing creates no agent, and without fetchFirst fetches nothing", async
   assert.ok(result.ok);
   assert.equal(result.head, HEAD);
   assert.equal(result.serverId, "srv-1");
-  assert.deepEqual(h.log, ["connect srv-1", "probe", "checkout", "base", "workspace", "drop", "verify", "dispose remote"]);
+  assert.deepEqual(h.log, ["connect srv-1", "probe", "checkout", "base", "workspace", "set base", "drop", "verify", "dispose remote"]);
   assert.equal(h.creates.agent.length, 0);
 });
 
@@ -1137,7 +1148,7 @@ test("the checkout script reports origin, prefix and paseo.json under a real /bi
 // The base branch a worktree is cut from
 
 test("the base branch is deleted after a failure or a cancel at any point that could have made it", async () => {
-  for (const point of ["base", "workspace", "drop"]) {
+  for (const point of ["base", "workspace", "set base", "drop"]) {
     for (const how of ["fail", "cancel"]) {
       const controller = new AbortController();
       const h = run(
@@ -1155,6 +1166,16 @@ test("the base branch is deleted after a failure or a cancel at any point that c
       if (!(point === "drop" && how === "fail")) assert.equal(result.ok, false, `${how} at ${point}`);
       assert.equal(h.commands.filter((c) => c.command.name.endsWith("drop base")).length, 1, `${how} at ${point}`);
     }
+  }
+});
+
+test("a base that cannot be moved off the temporary branch fails the start and archives the workspace", async () => {
+  for (const set of [() => Promise.reject(new Error("refused")), () => new Promise<void>(() => {})]) {
+    const h = run({ at: (p) => (p === "set base" ? set() : undefined) });
+    assert.match(failed(await h.result).error, /refused|did not|timed out|no answer/i);
+    assert.ok(h.log.includes("drop"));
+    assert.equal(h.creates.agent.length, 0);
+    assertClean(h);
   }
 });
 
@@ -1330,6 +1351,8 @@ test("hostile branches and tags on origin do not change which commit the worktre
   assert.equal(git(worktree, "rev-parse", "HEAD"), head);
   assert.equal(existsSync(join(worktree, "paseo.json")), false);
   assert.equal(git(mapped, "for-each-ref", "refs/heads/hb-base-*"), "", "the base branch is gone");
+  // The base Paseo is left with is still there to compare against.
+  assert.equal(git(worktree, "merge-base", h.bases[0]!.baseRef, "HEAD"), head);
   // The fetch did bring the hostile refs, and the commit id alone would have taken one.
   assert.notEqual(git(mapped, "rev-parse", `refs/remotes/origin/${head}`), head);
   assert.notEqual(git(mapped, "rev-parse", `${paseoResolves((...args) => git(mapped, ...args), head)}^{commit}`), head);
