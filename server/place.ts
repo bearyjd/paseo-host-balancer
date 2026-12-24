@@ -417,10 +417,11 @@ async function creating<T>(
   }
 }
 
-async function findAgent(
+/** [agentId] when the host has that agent, and [] only when it answers that it does not. */
+export async function findAgent(
   api: PaseoApi,
   agentId: string,
-  inWorkspace: (workspaceId: string | undefined) => void,
+  inWorkspace: (workspaceId: string | undefined) => void = () => {},
 ): Promise<string[]> {
   try {
     const found = await api.agents.ref(agentId).refresh();

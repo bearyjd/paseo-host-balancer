@@ -33,7 +33,7 @@ export default function contribute(server: PluginServerContext) {
   server.addHook("agent.open.before", async ({ request }, { paseo, signal }) => {
     void recovery.start(paseo);
     if (request.purpose !== "interactive") return;
-    const instructions = await automatic.open(request, signal);
+    const instructions = await automatic.open(request, paseo, signal);
     return {
       ...request,
       tools: [...request.tools, ...tools],

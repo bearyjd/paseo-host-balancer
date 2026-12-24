@@ -10,8 +10,8 @@ import {
   createAutomatic,
   INSTRUCTIONS,
   REMINDER,
-  REMINDER_PAUSE_MS,
 } from "../server/automatic.ts";
+import { runCommand, systemClock } from "../server/system.ts";
 import { createSettingsSchema } from "../shared/settings.ts";
 import { controlledClock } from "./clock.ts";
 
@@ -26,10 +26,17 @@ const session = (change: Record<string, unknown> = {}, capabilities: Record<stri
     cwd: "/work",
     labels: {},
     reason: "create",
+    workspaceId: "wks_parent",
     purpose: "interactive",
     capabilities: { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: true, ...capabilities },
     ...change,
   }) as Parameters<ReturnType<typeof createAutomatic>["open"]>[0];
+
+/** A daemon API that knows the agents named. */
+const daemon = (...known: string[]) =>
+  ({
+    agents: { ref: (id: string) => ({ refresh: async () => (known.includes(id) ? { agent: {} } : null) }) },
+  }) as unknown as Parameters<ReturnType<typeof createAutomatic>["open"]>[1];
 
 function harness(values: object = { automatic: true, projects: MAPPED }, url = REPO) {
   const calls: { args: readonly string[]; cwd: string | undefined }[] = [];
@@ -42,14 +49,20 @@ function harness(values: object = { automatic: true, projects: MAPPED }, url = R
     },
     run: async (_command: string, args: readonly string[], options?: { cwd?: string }) => {
       calls.push({ args, cwd: options?.cwd });
-      return { exitCode: url ? 0 : 1, stdout: url ? `${url}\0https://example.com/other/mirror\0` : "", stderr: "" };
+      const answers: Record<string, string> = {
+        "--is-inside-work-tree": "true\n",
+        "HEAD": "refs/heads/main\n",
+        "remote.origin.url": url && `${url}\0https://example.com/other/mirror\0`,
+      };
+      const stdout = answers[args.at(-1)!] ?? "";
+      return { exitCode: stdout ? 0 : 1, stdout, stderr: "" };
     },
   } as unknown as Parameters<typeof createAutomatic>[0];
   return { deps, calls, log };
 }
 
 const ask = (deps: Parameters<typeof createAutomatic>[0], opened = session()) =>
-  createAutomatic(deps).open(opened, new AbortController().signal);
+  createAutomatic(deps).open(opened, daemon(), new AbortController().signal);
 
 test("a session in a mapped repository is told to pick a host, in any form of its URL", async () => {
   for (const url of [REPO, "git@example.com:owner/repo", "https://u:s3cret@example.com/owner/repo"]) {
@@ -108,49 +121,78 @@ test("a session opens without instructions when the look at it fails or hangs", 
 const child = (parent: string, change: Record<string, unknown> = {}) =>
   session({ agentId: "child", labels: { "paseo.parent-agent-id": parent }, ...change });
 
-function opener(h = harness()) {
+function opener(h = harness(), paseo = daemon()) {
   const automatic = createAutomatic(h.deps);
-  const open = (opened: ReturnType<typeof session>) => automatic.open(opened, new AbortController().signal);
-  return { automatic, open, clock: h.deps.clock as ReturnType<typeof controlledClock>, h };
+  const open = (opened: ReturnType<typeof session>, api = paseo) =>
+    automatic.open(opened, api, new AbortController().signal);
+  return { automatic, open, h };
 }
 const refusal = { message: REMINDER };
 
-test("an agent that starts another without picking a host is refused once", async () => {
-  const { open, clock, h } = opener();
+test("an agent that starts another without picking a host is refused once, and never again", async () => {
+  const { open, h } = opener();
   await open(session());
   await assert.rejects(open(child("parent")), refusal);
   assert.match(h.log[0]!, /reminded agent parent/);
   assert.equal(await open(child("parent")), INSTRUCTIONS);
-  // Opening the parent again does not start it over.
   await open(session({ reason: "resume" }));
   assert.equal(await open(child("parent")), INSTRUCTIONS);
-  clock.advance(REMINDER_PAUSE_MS);
-  await assert.rejects(open(child("parent")), refusal);
 });
 
-test("an agent that picked a host is not refused", async () => {
+test("of two starts at once, one is refused", async () => {
+  const { open } = opener();
+  await open(session());
+  const results = await Promise.allSettled([open(child("parent")), open(child("parent", { agentId: "other" }))]);
+  assert.deepEqual(results.map(({ status }) => status).sort(), ["fulfilled", "rejected"]);
+});
+
+test("an agent that picked a host is not refused, however long ago, also after it was closed", async () => {
   const { automatic, open } = opener();
   await open(session());
   automatic.picked("parent");
   assert.equal(await open(child("parent")), INSTRUCTIONS);
+  automatic.forget("parent");
+  await open(session({ reason: "resume" }));
+  assert.equal(await open(child("parent")), INSTRUCTIONS);
 });
 
-test("only a new agent of a parent with the instructions is refused", async () => {
+test("an agent whose past is not known is not refused", async () => {
+  for (const reason of ["resume", "refresh", "import"]) {
+    const { open } = opener();
+    assert.equal(await open(session({ reason })), INSTRUCTIONS);
+    assert.equal(await open(child("parent")), INSTRUCTIONS, reason);
+  }
   const { automatic, open } = opener();
-  assert.equal(await open(child("stranger")), INSTRUCTIONS, "the parent was never told");
-  automatic.picked("stranger");
-  assert.equal(await open(child("stranger")), INSTRUCTIONS, "a pick alone does not make it one");
+  assert.equal(await open(child("stranger")), INSTRUCTIONS);
   await open(session());
-  assert.equal(await open(session({ agentId: "users" })), INSTRUCTIONS, "started by the user");
-  assert.equal(await open(child("parent", { reason: "resume" })), INSTRUCTIONS);
+  automatic.forget("parent");
+  assert.equal(await open(child("parent")), INSTRUCTIONS);
+});
+
+test("only the start of a new agent in its parent's own workspace is refused", async () => {
+  const { open } = opener();
+  await open(session());
+  const passes: [string, ReturnType<typeof session>][] = [
+    ["the user's own", session({ agentId: "users" })],
+    ["in a workspace made for it", child("parent", { workspaceId: "wks_other" })],
+    ["in no workspace", child("parent", { workspaceId: null })],
+    ["resumed", child("parent", { reason: "resume" })],
+    ["refreshed", child("parent", { reason: "refresh" })],
+  ];
+  for (const [name, opened] of passes) assert.equal(await open(opened), INSTRUCTIONS, name);
   assert.equal(await open(child("parent", { background: true })), null);
   assert.equal(await open(child("parent", { purpose: "history" })), null);
-  // A child that cannot use the instructions itself still had a parent that can.
+  // As when the user switches the provider of a sub-agent, or opens a stored one.
+  assert.equal(await open(child("parent"), daemon("child")), INSTRUCTIONS, "there already");
+  const failing = { agents: { ref: () => ({ refresh: async () => Promise.reject(new Error("closed")) }) } };
+  assert.equal(await open(child("parent"), failing as any), null, "not known whether it is there");
+  const hanging = { agents: { ref: () => ({ refresh: never }) } };
+  assert.equal(await open(child("parent"), hanging as any), null, "no answer");
+
+  // All that took nothing away. A child that cannot follow instructions itself is refused too.
   const plain = { ...child("parent"), capabilities: session({}, { tools: false }).capabilities };
   await assert.rejects(open(plain), refusal);
   assert.equal(await open(plain), null);
-  automatic.forget("parent");
-  assert.equal(await open(child("parent")), INSTRUCTIONS);
 });
 
 test("nothing is refused for another repository, or once the setting is off", async () => {
@@ -158,13 +200,47 @@ test("nothing is refused for another repository, or once the setting is off", as
   const { open } = opener(h);
   await open(session());
   const { run, settings } = h.deps;
-  h.deps.run = async () => ({ exitCode: 0, stdout: "https://example.com/other/repo\0", stderr: "" });
+  h.deps.run = harness(undefined, "https://example.com/other/repo").deps.run;
   assert.equal(await open(child("parent")), null);
   h.deps.run = run;
   h.deps.settings = harness({ automatic: false, projects: MAPPED }).deps.settings;
   assert.equal(await open(child("parent")), null);
   h.deps.settings = settings;
   await assert.rejects(open(child("parent")), refusal);
+});
+
+test("a parent that lost its instructions is not refused", async () => {
+  const h = harness();
+  const { open } = opener(h);
+  await open(session());
+  const { settings } = h.deps;
+  h.deps.settings = harness({ automatic: false, projects: MAPPED }).deps.settings;
+  assert.equal(await open(session({ reason: "refresh" })), null);
+  h.deps.settings = settings;
+  assert.equal(await open(child("parent")), INSTRUCTIONS);
+});
+
+test("the repository is the one pick_host would name, and only inside a work tree", async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "hb-auto-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" });
+  const work = join(cwd, "work");
+  git("init", "-q", "-b", "main", work);
+  // A fork: origin is another repository than the one the branch follows.
+  git("-C", work, "config", "remote.origin.url", "https://example.com/me/fork.git");
+  git("-C", work, "config", "remote.upstream.url", REPO);
+  git("-C", work, "config", "branch.main.remote", "upstream");
+  git("-C", work, "config", "branch.main.merge", "refs/heads/main");
+  const h = harness();
+  h.deps.run = runCommand;
+  h.deps.clock = systemClock;
+  assert.equal(await ask(h.deps, session({ cwd: work })), INSTRUCTIONS);
+  // A bare repository, and no repository but a URL in the user's configuration.
+  git("init", "-q", "--bare", "bare");
+  git("-C", join(cwd, "bare"), "config", "remote.origin.url", REPO);
+  assert.equal(await ask(h.deps, session({ cwd: join(cwd, "bare") })), null);
+  h.deps.run = (command, args, options) => runCommand(command, ["-c", `remote.origin.url=${REPO}`, ...args], options);
+  assert.equal(await ask(h.deps, session({ cwd })), null);
 });
 
 test("the plugin adds the instructions after what other plugins added, and always its tools", async (t) => {
@@ -181,7 +257,7 @@ test("the plugin adds the instructions after what other plugins added, and alway
     } as any) as () => void;
     try {
       const request = { ...session({ cwd }), tools: ["theirs"], appendSystemPrompt: ["first"] };
-      const paseo = { hosts: { list: never } };
+      const paseo = { ...daemon(), hosts: { list: never } };
       const signal = new AbortController().signal;
       const open = (extra: object = {}) => hooks["agent.open.before"]({ request: { ...request, ...extra } }, { paseo, signal });
       const result = await open();
@@ -195,7 +271,10 @@ test("the plugin adds the instructions after what other plugins added, and alway
       const start = () => open({ agentId: "child", labels: { "paseo.parent-agent-id": "parent" } });
       await pick(true);
       await assert.rejects(start(), refusal);
-      await hooks["agent.close.after"]({ agent: { id: "parent" } });
+      await open({ agentId: "closed" });
+      await hooks["agent.close.after"]({ agent: { id: "closed" } });
+      const after = { agentId: "child", labels: { "paseo.parent-agent-id": "closed" } };
+      assert.equal((await open(after)).tools.length, 3);
       await open();
       await pick(false);
       assert.equal((await start()).tools.length, 3);

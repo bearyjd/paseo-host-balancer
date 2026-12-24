@@ -2,10 +2,11 @@
 // one refusal as a reminder for an agent that does not. Paseo has no hook that can move a new agent
 // to another host, so the agent that starts it has to choose the host first. Tests: tests/automatic.test.ts
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
-import type { ProjectMap } from "../shared/types.ts";
+import type { PaseoApi, ProjectMap } from "../shared/types.ts";
 import { errorText } from "../shared/redact.ts";
+import { findRepoKey } from "./git-safety.ts";
 import { RELEASE_TOOL_NAME, TOOL_NAME, type PickDeps } from "./pick-host.ts";
-import { bounded } from "./place.ts";
+import { bounded, findAgent } from "./place.ts";
 import { normalizeRemoteUrl } from "./project-map.ts";
 
 /** Paseo waits for this before it opens the agent. */
@@ -19,8 +20,9 @@ export const INSTRUCTIONS = [
   "",
   `Exceptions, in which you start the agent without ${TOOL_NAME}:`,
   "- The user names a host, or says that the agent must run here.",
-  "- The work needs something only this machine or this checkout has, such as a running program, a local file or a device.",
-  "- The result has to come back as commits, and the user does not allow pushing a branch.",
+  "- The agent is to run in a workspace or worktree that you or the user chose or made for it, or in another repository.",
+  "- The work needs something only this machine or this checkout has, such as a running program, a device or a file git ignores.",
+  "- The result has to come back as commits, and the user has not said that pushing a branch is fine.",
   `- ${TOOL_NAME} failed. Then start the agent in the normal way and tell the user why it failed.`,
   "",
   `Call ${RELEASE_TOOL_NAME} once you have the result of an agent that ran on a remote host.`,
@@ -29,21 +31,18 @@ export const INSTRUCTIONS = [
 
 /** Paseo returns this text to the agent that called create_agent. */
 export const REMINDER = [
-  `no agent was started, because automatic host balancing is on here and you did not call ${TOOL_NAME} first.`,
+  `no agent was started. Automatic host balancing is on here, and you have not called ${TOOL_NAME}.`,
   `Call ${TOOL_NAME} now, then create_agent with the serverId and workspaceId it returns.`,
-  `Files of this repository are no reason to skip it: ${TOOL_NAME} only picks a host that has your commit.`,
-  "Only if the user wants the agent on this host, or it needs a program, a device or a file outside the repository",
-  "that only this host has, call create_agent again as before. It will not be refused again.",
+  `Committed files are no reason to skip it: ${TOOL_NAME} only picks a host that has your commit.`,
+  "Only if one of the exceptions in your host balancing instructions applies, call create_agent again as before.",
+  "It will not be refused again.",
 ].join(" ");
-
-/** After a pick or a reminder, an agent is not reminded for this long. */
-export const REMINDER_PAUSE_MS = 30 * 60_000;
 
 const PARENT_LABEL = "paseo.parent-agent-id";
 
 type Session = Pick<
   PluginSessionOpenRequest,
-  "agentId" | "background" | "capabilities" | "cwd" | "labels" | "purpose" | "reason"
+  "agentId" | "background" | "capabilities" | "cwd" | "labels" | "purpose" | "reason" | "workspaceId"
 >;
 
 const isMapped = (projects: ProjectMap, repoKey: string) =>
@@ -56,70 +55,71 @@ function canFollow({ capabilities }: Session): boolean {
   return tools && appendSystemPrompt && !disabledTools.includes(TOOL_NAME);
 }
 
-/**
- * Whether the setting is on and the repository in cwd is in the project map. Never rejects and
- * never takes longer than AUTOMATIC_TIMEOUT_MS: an agent must open whatever happens here.
- */
-async function isOn(
-  deps: Pick<PickDeps, "clock" | "run" | "log" | "settings">,
-  cwd: string,
-  signal: AbortSignal,
-): Promise<boolean> {
-  const stop = new AbortController();
-  const look = async () => {
-    const settings = await deps.settings.read();
-    if (settings.status !== "ready" || !settings.values.automatic) return false;
-    stop.signal.throwIfAborted();
-    // A bare repository found by its files alone could name programs in its config.
-    const result = await deps.run(
-      "git",
-      ["-c", "safe.bareRepository=explicit", "config", "-z", "--get-all", "remote.origin.url"],
-      { cwd, signal: AbortSignal.any([signal, stop.signal]), timeoutMs: AUTOMATIC_TIMEOUT_MS },
-    );
-    // git fetches from the first URL.
-    const url = result.exitCode === 0 ? result.stdout.split("\0")[0] : undefined;
-    const repoKey = url ? normalizeRemoteUrl(url) : null;
-    return repoKey !== null && isMapped(settings.values.projects, repoKey);
-  };
-  try {
-    return await bounded(deps.clock, look(), AUTOMATIC_TIMEOUT_MS, signal);
-  } catch (error) {
-    deps.log?.(`automatic balancing is off for a session: ${errorText(error)}`);
-    return false;
-  } finally {
-    stop.abort();
-  }
-}
-
 /** One for the life of the plugin. */
 export function createAutomatic(deps: Pick<PickDeps, "clock" | "run" | "log" | "settings">) {
-  /** Agents that were given the instructions, and when each last picked a host or was reminded. */
-  const told = new Map<string, number>();
+  /**
+   * New agents that were given the instructions, have not called pick_host and were not reminded,
+   * with the workspace each is in. An agent opened again is not added: what it did before is not
+   * known here.
+   */
+  const unproven = new Map<string, string | null>();
+
+  /** Whether the setting is on and the repository in cwd is in the project map. */
+  async function isOn(cwd: string, signal: AbortSignal): Promise<boolean> {
+    const settings = await deps.settings.read();
+    if (settings.status !== "ready" || !settings.values.automatic) return false;
+    const repoKey = await findRepoKey(deps, cwd, signal);
+    return repoKey !== null && isMapped(settings.values.projects, repoKey);
+  }
+
+  /** The new agent's parent, when it is to be reminded. */
+  async function toRemind(paseo: PaseoApi, session: Session): Promise<string | null> {
+    const parent = session.labels[PARENT_LABEL];
+    if (session.reason !== "create" || parent === undefined || !unproven.has(parent)) return null;
+    // In a workspace of its own, somebody chose where it runs.
+    if (session.workspaceId === null || session.workspaceId !== unproven.get(parent)) return null;
+    // Paseo also says "create" when the user switches the provider of an agent, or opens a stored one.
+    return (await findAgent(paseo, session.agentId)).length === 0 ? parent : null;
+  }
+
   return {
     /** The agent called pick_host. */
-    picked(agentId: string): void {
-      if (told.has(agentId)) told.set(agentId, deps.clock.now());
-    },
-    forget: (agentId: string): void => void told.delete(agentId),
+    picked: (agentId: string): void => void unproven.delete(agentId),
+    forget: (agentId: string): void => void unproven.delete(agentId),
     /**
      * For a session that is about to open: the instructions to add, or null. Throws REMINDER, which
-     * makes the start fail, for a new agent whose parent has the instructions and did not follow
-     * them. An agent without a parent, such as one the user starts, is never refused.
+     * makes the start fail, once for each agent that has the instructions and starts another in its
+     * own workspace without a pick_host call. An agent the user starts has no parent and is never
+     * refused. Anything else that goes wrong, or takes longer than AUTOMATIC_TIMEOUT_MS, opens the
+     * session without instructions.
      */
-    async open(session: Session, signal: AbortSignal): Promise<string | null> {
+    async open(session: Session, paseo: PaseoApi, signal: AbortSignal): Promise<string | null> {
       if (session.purpose !== "interactive" || session.background) return null;
-      const parent = session.reason === "create" ? session.labels[PARENT_LABEL] : undefined;
       const follows = canFollow(session);
-      if (!follows && (parent === undefined || !told.has(parent))) return null;
-      if (!(await isOn(deps, session.cwd, signal))) return null;
-      const last = parent === undefined ? undefined : told.get(parent);
-      if (parent !== undefined && last !== undefined && deps.clock.now() - last >= REMINDER_PAUSE_MS) {
-        told.set(parent, deps.clock.now());
+      if (!follows) unproven.delete(session.agentId);
+      if (!follows && !unproven.has(session.labels[PARENT_LABEL] ?? "")) return null;
+      const stop = new AbortController();
+      const both = AbortSignal.any([signal, stop.signal]);
+      let on = false;
+      let parent: string | null = null;
+      try {
+        const look = Promise.all([isOn(session.cwd, both), toRemind(paseo, session)]);
+        [on, parent] = await bounded(deps.clock, look, AUTOMATIC_TIMEOUT_MS, signal);
+      } catch (error) {
+        deps.log?.(`could not tell whether automatic balancing applies to a session: ${errorText(error)}`);
+      } finally {
+        stop.abort();
+      }
+      // Asked again: of two starts at once, only one is refused.
+      if (on && parent !== null && unproven.delete(parent)) {
         deps.log?.(`automatic balancing: reminded agent ${parent} to call ${TOOL_NAME}`);
         throw new Error(REMINDER);
       }
-      if (!follows) return null;
-      if (!told.has(session.agentId)) told.set(session.agentId, -Infinity);
+      if (!on || !follows) {
+        unproven.delete(session.agentId);
+        return null;
+      }
+      if (session.reason === "create") unproven.set(session.agentId, session.workspaceId);
       return INSTRUCTIONS;
     },
   };
