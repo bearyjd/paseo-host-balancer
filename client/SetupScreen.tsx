@@ -3,7 +3,6 @@
 import { settingsRpc } from "@getpaseo/plugin";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import {
-  ScrollView,
   SettingsAction,
   SettingsCard,
   SettingsRow,
@@ -11,7 +10,7 @@ import {
   SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { addEntry, isMapped, mapEntries, removeEntry, setAutomatic, type Edit } from "../shared/map-edit.ts";
 import { errorText, redact } from "../shared/redact.ts";
 import { findReposRpc, type FoundRepos } from "../shared/rpc.ts";
@@ -91,7 +90,8 @@ export function SetupScreen({ theme }: PluginSurfaceProps) {
   const entries = values ? mapEntries(values.projects) : [];
 
   return (
-    <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }}>
+    // Paseo scrolls and pads the page this is on.
+    <View style={{ gap: 16 }}>
       {message ? (
         <Text style={warning} testID="hb-setup-message">
           {message}
@@ -109,7 +109,7 @@ export function SetupScreen({ theme }: PluginSurfaceProps) {
             <SettingsCard>
               <SettingsSwitch
                 label="Balance automatically"
-                hint="Agents in a repository of the map are told to use pick_host by themselves."
+                hint="Agents in the repositories below choose a host by themselves before they start another agent."
                 value={values.automatic}
                 disabled={busy}
                 onValueChange={(on) => void change((current) => setAutomatic(current, on))}
@@ -118,7 +118,7 @@ export function SetupScreen({ theme }: PluginSurfaceProps) {
             </SettingsCard>
           </SettingsSection>
 
-          <SettingsSection title="Repositories in the map">
+          <SettingsSection title="Repositories">
             <SettingsCard>
               {entries.length === 0 ? <SettingsRow label="None yet" /> : null}
               {entries.map(({ url, label, path, tools, allowScripts }) => {
@@ -144,7 +144,7 @@ export function SetupScreen({ theme }: PluginSurfaceProps) {
                 <SettingsAction label="Keep the entry" actionLabel="Cancel" onPress={() => setConfirming("")} />
               ) : null}
             </SettingsCard>
-            <Text style={muted}>Removing only edits the map. Nothing on a host is deleted.</Text>
+            <Text style={muted}>Removing one only takes it off this list. Nothing on a host is deleted.</Text>
           </SettingsSection>
         </>
       ) : null}
@@ -171,7 +171,7 @@ export function SetupScreen({ theme }: PluginSurfaceProps) {
                     onPress={() => void change((current) => addEntry(current, suggestion))}
                   />
                 ) : (
-                  <SettingsRow key={key} label={label} hint={values ? `${path}. Already in the map.` : path} />
+                  <SettingsRow key={key} label={label} hint={values ? `${path}. Already added.` : path} />
                 );
               })
             : null}
@@ -192,6 +192,6 @@ export function SetupScreen({ theme }: PluginSurfaceProps) {
           Adding is not a test. The checkout is checked before each start there, and a wrong entry is refused then.
         </Text>
       </SettingsSection>
-    </ScrollView>
+    </View>
   );
 }
