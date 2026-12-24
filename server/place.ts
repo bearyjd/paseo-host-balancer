@@ -112,7 +112,15 @@ const CHECKOUT_SCRIPT = [
 ].join("\n");
 
 const BASE_PREFIX = "hb-base-";
-const NOT_ON_ORIGIN = "HB-NOT-ON-ORIGIN";
+/** What the script below prints when it makes no base branch, and what that means. */
+const NO_BASE: Record<string, string> = {
+  "HB-NOT-ON-ORIGIN":
+    "no branch on origin has your commit, as that host sees it; the branch may have been force-pushed or deleted. " +
+    "Run git fetch in your checkout and compare",
+  "HB-SHALLOW":
+    "the mapped checkout on that host is a shallow clone that does not reach your commit; " +
+    "run git fetch --unshallow in it",
+};
 
 /**
  * The branch a worktree is cut from, and the scripts that make and delete it. Paseo takes a name as
@@ -131,11 +139,15 @@ function baseBranch(head: string) {
     ref,
     create: [
       `on=$(git --no-replace-objects for-each-ref --count=1 --contains ${head} refs/remotes/origin/)`,
-      `if [ -z "$on" ]; then echo ${NOT_ON_ORIGIN}; else`,
+      "failed=$?",
+      'if [ -n "$on" ]; then',
       // The empty old value: only a new ref is made.
       `git update-ref --no-deref ${ref} ${head} '' &&`,
       `[ "$(git for-each-ref --format='%(refname) %(objectname)' ${ref})" = '${ref} ${head}' ]`,
-      "fi",
+      'elif [ "$(git rev-parse --is-shallow-repository)" = true ]; then echo HB-SHALLOW',
+      // It also fails for a commit that is not here, which then was not on origin to fetch.
+      `elif [ $failed -eq 0 ] || ! git cat-file -e ${head}; then echo HB-NOT-ON-ORIGIN`,
+      "else false; fi",
     ].join("\n"),
     // Deleted only while it still points where it was put.
     drop: [
@@ -570,12 +582,8 @@ async function prepareOn(
         { name: "host-balancer base", script: base.create, cwd: target.path },
         VERIFY_DEADLINE_MS,
       );
-      if (lines.some((line) => line.trim() === NOT_ON_ORIGIN)) {
-        throw new Error(
-          "no branch on origin has your commit, as that host sees it; the branch may have been force-pushed or deleted. " +
-            "Run git fetch in your checkout and compare",
-        );
-      }
+      const refused = lines.map((line) => NO_BASE[line.trim()]).find(Boolean);
+      if (refused) throw new Error(refused);
     });
     workspace = await step(clock, ledger.steps, "worktree", async () => {
       const id = `wks_${randomBytes(8).toString("hex")}`;

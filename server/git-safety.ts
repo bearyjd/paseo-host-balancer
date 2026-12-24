@@ -125,15 +125,15 @@ export async function checkGitSafety(
 
   /** Whether head was pushed to the upstream branch, whose tip on the remote is another commit. */
   async function isBehind(ref: string, head: string, tip: string): Promise<boolean> {
-    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(tip)) return false;
-    // A partial clone would otherwise fetch a commit it does not have (git 2.45 and later).
-    const offline = { GIT_NO_LAZY_FETCH: "1" };
-    const real = "--no-replace-objects";
+    // A partial clone would otherwise fetch a commit it does not have. git before 2.45 does not know
+    // the first variable; the second leaves it no way to reach a remote.
+    const offline = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" };
     const isAncestor = async (of: string) =>
-      (await git([real, "merge-base", "--is-ancestor", head, of], LOCAL_TIMEOUT_MS, offline))?.exitCode === 0;
-    const known = await git([real, "cat-file", "-e", tip], LOCAL_TIMEOUT_MS, offline);
-    if (known === null) return false;
-    if (known.exitCode === 0) return isAncestor(tip);
+      (await git(["--no-replace-objects", "merge-base", "--is-ancestor", head, of], LOCAL_TIMEOUT_MS, offline))?.exitCode === 0;
+    const known = await git(["cat-file", "-e", tip], LOCAL_TIMEOUT_MS, offline);
+    if (known?.exitCode === 0) return isAncestor(tip);
+    // 1 is git's answer for a commit that is not here. Anything else is a failure to look.
+    if (known?.exitCode !== 1) return false;
     // A fetch refspec can also track a branch as a local one, even as this same one.
     const tracking = await git(["for-each-ref", "--format=%(upstream)", ref]);
     const upstreamRef = tracking?.exitCode === 0 ? tracking.stdout.trim() : "";
@@ -218,7 +218,7 @@ export async function checkGitSafety(
   if (tip === undefined) {
     problem("not-pushed", "the upstream branch does not exist on the remote");
   } else if (head !== null && tip !== head && !(await isBehind(ref, head, tip))) {
-    problem("not-pushed", "HEAD is not on the upstream branch on the remote");
+    problem("not-pushed", "HEAD could not be shown to be on the upstream branch on the remote");
   }
 
   if (problems.length > 0 || head === null) return unsafe();

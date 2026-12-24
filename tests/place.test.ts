@@ -45,6 +45,7 @@ interface Faults {
   ignoreIds?: boolean;
   /** The host names the worktree directory itself. */
   ownDirectoryNames?: boolean;
+  baseLines?: string[];
   verifyLines?: string[];
   /** What the mapped checkout reports about itself. */
   checkoutLines?: string[];
@@ -179,7 +180,7 @@ function harness(faults: Faults = {}) {
       if (kind === "drop") assert.equal(options.signal.aborted, false, "drop with a cancelled signal");
       commands.push({ workspaceId, command });
       await at(kind);
-      if (kind === "base") return { exitCode: 0, lines: [] };
+      if (kind === "base") return { exitCode: 0, lines: faults.baseLines ?? [] };
       if (kind === "drop") return { exitCode: faults.dropExit ?? 0, lines: [] };
       if (kind === "checkout") return { exitCode: 0, lines: faults.checkoutLines ?? CHECKOUT };
       return kind === "fetch"
@@ -1360,6 +1361,56 @@ test("hostile branches and tags on origin do not change which commit the worktre
   // The fetch did bring the hostile refs, and the commit id alone would have taken one.
   assert.notEqual(git(mapped, "rev-parse", `refs/remotes/origin/${head}`), head);
   assert.notEqual(git(mapped, "rev-parse", `${paseoResolves((...args) => git(mapped, ...args), head)}^{commit}`), head);
+});
+
+test("the base branch script refuses a commit that only looks as if origin has it", async (t) => {
+  const { root, git, sh } = sandbox(t);
+  git(root, "init", "-q", "-b", "main");
+  git(root, "commit", "-q", "--allow-empty", "-m", "origin's");
+  const theirs = git(root, "rev-parse", "HEAD");
+  git(root, "update-ref", "refs/remotes/origin/main", theirs);
+  git(root, "commit", "-q", "--allow-empty", "-m", "local");
+  const head = git(root, "rev-parse", "HEAD");
+  // On another remote, on a local branch and under a tag.
+  git(root, "update-ref", "refs/remotes/fork/main", head);
+  git(root, "tag", "v1");
+  const { ref, create } = await baseScripts(head);
+  const refused = { exitCode: 0, lines: ["HB-NOT-ON-ORIGIN"] };
+  assert.deepEqual(sh(root, create), refused);
+  git(root, "commit", "-q", "--allow-empty", "-m", "on top");
+  git(root, "replace", theirs, "HEAD");
+  assert.deepEqual(sh(root, create), refused);
+  assert.equal(git(root, "for-each-ref", ref), "");
+});
+
+test("a shallow mapped checkout that does not reach the commit says so", async (t) => {
+  const { root, git, sh } = sandbox(t);
+  git(root, "init", "-q", "-b", "main", "origin");
+  const origin = join(root, "origin");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "the caller's");
+  const head = git(origin, "rev-parse", "HEAD");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "newer");
+  const mapped = join(root, "mapped");
+  git(root, "clone", "-q", "--depth", "1", `file://${origin}`, mapped);
+  const { create } = await baseScripts(head);
+  assert.deepEqual(sh(mapped, create).lines, ["HB-SHALLOW"]);
+  git(mapped, "fetch", "-q", "--unshallow");
+  assert.deepEqual(sh(mapped, create), { exitCode: 0, lines: [""] });
+
+  const h = run({ baseLines: ["HB-SHALLOW"] });
+  assert.match(failed(await h.result).error, /shallow clone .* git fetch --unshallow/);
+});
+
+test("a failure to look for the commit on origin is a failure, not an answer", async (t) => {
+  const { root, git, sh } = sandbox(t);
+  git(root, "init", "-q", "-b", "main");
+  git(root, "commit", "-q", "--allow-empty", "-m", "one");
+  git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+  const { create } = await baseScripts(git(root, "rev-parse", "HEAD"));
+  const real = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(root, "git"), `#!/bin/sh\n[ "$2" = for-each-ref ] && exit 128\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const answer = sh(root, create, { PATH: `${root}:${process.env.PATH}` });
+  assert.notEqual(answer.exitCode, 0);
 });
 
 test("a commit that is behind origin's branch is prepared, and one force-pushed away is not", async (t) => {

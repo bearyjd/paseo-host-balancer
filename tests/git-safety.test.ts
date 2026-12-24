@@ -228,6 +228,35 @@ test("a tip that was never fetched needs a tracking ref of its own that has HEAD
   assert.deepEqual(codes(await check(f.work)), ["not-pushed"]);
 });
 
+test("in a partial clone, the check does not fetch the commit it asks about", async () => {
+  for (const ignored of ["none", "GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL"]) {
+    const f = fixture();
+    git(f.bare, "config", "uploadpack.allowFilter", "true");
+    git(f.bare, "config", "uploadpack.allowAnySHA1InWant", "true");
+    const work = join(f.root, "partial");
+    git(f.root, "clone", "-q", "--filter=blob:none", `file://${f.bare}`, work);
+    git(work, "config", "remote.origin.url", HTTPS);
+    git(work, "config", `url.file://${f.bare}.insteadOf`, HTTPS);
+    const theirs = othersPush(f);
+    // Each variable is enough by itself: an older git does not know the first.
+    const run: CommandRunner = (name, args, options) => {
+      const env = { ...options?.env };
+      if (ignored in env) delete env[ignored];
+      return runCommand(name, args, { ...options, env });
+    };
+    assert.equal((await check(work, run)).ok, true, ignored);
+    const packs = () => git(work, "count-objects", "-v");
+    const before = packs();
+    assert.throws(
+      () => execFileSync("git", ["cat-file", "-e", theirs], { cwd: work, stdio: "ignore", env: { ...process.env, GIT_NO_LAZY_FETCH: "1" } }),
+      ignored,
+    );
+    // The clone would have fetched it if asked without them.
+    git(work, "cat-file", "-e", theirs);
+    assert.notEqual(packs(), before);
+  }
+});
+
 test("a replace ref cannot make an unpushed commit look pushed", async () => {
   const f = fixture();
   const theirs = othersPush(f);
@@ -248,8 +277,6 @@ test("a check of the history that does not finish or fails is a refusal", async 
         if (how === "throws") throw new Error("timed out");
         return { exitCode: 128, stdout: "", stderr: "" };
       };
-      // cat-file exits 128 for a commit that is not here, which is what it is.
-      if (command === "cat-file" && how === "exits 128") continue;
       assert.deepEqual(codes(await check(f.work, run)), ["not-pushed"], `${command} ${how}`);
     }
   }
