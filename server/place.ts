@@ -141,9 +141,17 @@ function baseBranch(head: string) {
   return {
     ref,
     create: [
-      // Prints the commit unless a branch of origin has it. One walk, however many branches there are.
-      `missing=$(${PLAIN_GIT} rev-list -n 1 ${head} --not --remotes=origin)`,
+      // Not the symbolic refs, such as origin/HEAD: one can point at a local branch, and a fetch keeps it.
+      `tips=$(${PLAIN_GIT} for-each-ref --format='%(if)%(symref)%(then)%(else)^%(objectname)%(end)' refs/remotes/origin/)`,
+      // Prints nothing when a branch of origin has the commit. One walk, however many branches there are.
+      `missing=$(printf '%s\\n' ${head} $tips | ${PLAIN_GIT} rev-list -n 1 --stdin)`,
       "failed=$?",
+      // That walk goes by commit dates, and a wrong clock can make it miss a branch. This one is exact, but slow.
+      'if [ $failed -eq 0 ] && [ -n "$missing" ]; then',
+      `on=$(${PLAIN_GIT} for-each-ref --contains ${head} --format='%(if)%(symref)%(then)%(else)%(refname)%(end)' refs/remotes/origin/)`,
+      "failed=$?",
+      '[ -z "$on" ] || missing=',
+      "fi",
       'if [ $failed -eq 0 ] && [ -z "$missing" ]; then',
       // The empty old value: only a new ref is made.
       `git update-ref --no-deref ${ref} ${head} '' &&`,

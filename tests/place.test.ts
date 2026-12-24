@@ -1384,7 +1384,38 @@ test("the base branch script refuses a commit that only looks as if origin has i
   writeFileSync(join(root, ".git", "info", "grafts"), `${theirs} ${head}\n`);
   git(root, "merge-base", "--is-ancestor", head, theirs);
   assert.deepEqual(sh(root, create), refused);
+  // A symbolic ref to a local branch that has it, alone and next to a real branch.
+  git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/main");
+  assert.deepEqual(sh(root, create), refused);
+  git(root, "update-ref", "-d", "refs/remotes/origin/main");
+  assert.deepEqual(sh(root, create), refused);
   assert.equal(git(root, "for-each-ref", ref), "");
+});
+
+test("a commit made with a wrong clock is found on origin", async (t) => {
+  const { root, git, sh } = sandbox(t);
+  git(root, "init", "-q", "-b", "main");
+  const tree = git(root, "write-tree");
+  const commit = (seconds: number, ...parents: string[]) => {
+    const date = `${1_700_000_000 + seconds} +0000`;
+    const args = ["commit-tree", tree, "-m", `${seconds}`, ...parents.flatMap((parent) => ["-p", parent])];
+    return execFileSync("env", [`GIT_AUTHOR_DATE=${date}`, `GIT_COMMITTER_DATE=${date}`, "git", ...args], {
+      cwd: root,
+      env: { ...process.env, GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@example.com" },
+      encoding: "utf8",
+    }).trim();
+  };
+  const start = commit(0);
+  const head = commit(3600, start);
+  let tip = head;
+  for (let i = 1; i <= 20; i++) tip = commit(i, tip);
+  git(root, "update-ref", "refs/remotes/origin/main", tip);
+  git(root, "update-ref", "refs/remotes/origin/other", commit(30, start));
+  // The case this is about: git's quick walk says that the commit is not there.
+  assert.equal(git(root, "rev-list", "-n", "1", head, "--not", "--remotes=origin"), head);
+  const { ref, create } = await baseScripts(head);
+  assert.deepEqual(sh(root, create), { exitCode: 0, lines: [""] });
+  assert.equal(git(root, "rev-parse", ref), head);
 });
 
 test("a shallow mapped checkout that does not reach the commit says so", async (t) => {
@@ -1429,9 +1460,11 @@ test("a failure to look for the commit on origin is a failure, not an answer", a
   git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
   const { create } = await baseScripts(git(root, "rev-parse", "HEAD"));
   const real = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-  writeFileSync(join(root, "git"), `#!/bin/sh\n[ "$2" = rev-list ] && exit 128\nexec '${real}' "$@"\n`, { mode: 0o755 });
-  const answer = sh(root, create, { PATH: `${root}:${process.env.PATH}` });
-  assert.notEqual(answer.exitCode, 0);
+  for (const command of ["for-each-ref", "rev-list"]) {
+    writeFileSync(join(root, "git"), `#!/bin/sh\n[ "$2" = ${command} ] && exit 128\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    const answer = sh(root, create, { PATH: `${root}:${process.env.PATH}` });
+    assert.notEqual(answer.exitCode, 0, command);
+  }
 });
 
 test("a commit that is behind origin's branch is prepared, and one force-pushed away is not", async (t) => {
