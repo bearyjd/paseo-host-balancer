@@ -17,8 +17,13 @@ import { finishedOverview, hostTitle, isProviderModel, loadLines, newRequestId, 
 
 const POLL_MS = 1000;
 
-/** Starts still running, by workspace, so that a panel opened again waits for its own. */
-const running = new Map<string, string>();
+/**
+ * Starts not seen to finish, by workspace, so that a panel opened again asks for its own. Kept on
+ * globalThis: a plugin reload evaluates this bundle again, and a module's own variables are new then.
+ */
+const RUNNING = Symbol.for("paseo-host-balancer.running-starts");
+const realm = globalThis as unknown as Record<symbol, Map<string, string> | undefined>;
+const running = (realm[RUNNING] ??= new Map<string, string>());
 /** The last provider and mode used, for the next time the panel opens. */
 const lastUsed = { provider: "", modeId: "" };
 
@@ -81,7 +86,9 @@ export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspac
           timer = setTimeout(poll, POLL_MS);
           return;
         }
-        running.delete(workspaceId);
+        // An unknown start stays until the next press: a panel about to be replaced by a reload can
+        // be the one that hears of it.
+        if (status.state === "done") running.delete(workspaceId);
         setJob(null);
         setTrouble("");
         if (status.state === "unknown") {
