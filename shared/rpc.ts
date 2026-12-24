@@ -85,3 +85,30 @@ export const startStatusRpc = defineRpc({
   ]),
 });
 export type StartStatus = z.infer<typeof startStatusRpc.output>;
+
+const repoSuggestionSchema = z.object({
+  /** The map key to store. */
+  url: z.string(),
+  /** Of the checkout on the remote host. */
+  path: z.string(),
+  serverId: z.string(),
+  /** All of that host's labels. A new entry goes under the first. */
+  labels: z.array(z.string()).min(1),
+});
+export type RepoSuggestion = z.infer<typeof repoSuggestionSchema>;
+
+/** Takes nothing: the plugin's server half asks each daemon for its own projects. */
+export const findReposRpc = defineRpc({
+  name: "find-repos",
+  input: z.strictObject({}),
+  output: z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      suggestions: z.array(repoSuggestionSchema),
+      /** Hosts, or results, left out, and why. */
+      skipped: z.array(z.object({ host: z.string(), reason: z.string() })),
+    }),
+    z.object({ ok: z.literal(false), error: z.string() }),
+  ]),
+});
+export type FoundRepos = z.infer<typeof findReposRpc.output>;

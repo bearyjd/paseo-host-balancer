@@ -122,6 +122,25 @@ test("a session opens without instructions when the look at it fails or hangs", 
   }
 });
 
+test("git that does not finish is not taken for a branch without an upstream", async () => {
+  for (const stuck of ["HEAD", "branch.main.remote", "branch.main.merge"]) {
+    const h = harness();
+    const { run } = h.deps;
+    // The branch tracks an unmapped repository, and origin is mapped.
+    h.deps.run = async (command, args, options) => {
+      const last = args.at(-1)!;
+      if (last === stuck) throw new Error("timed out");
+      const answers: Record<string, string> = {
+        "branch.main.remote": "upstream\0",
+        "branch.main.merge": "refs/heads/main\0",
+        "remote.upstream.url": "https://example.com/other/repo\0",
+      };
+      return answers[last] ? { exitCode: 0, stdout: answers[last], stderr: "" } : run(command, args, options);
+    };
+    assert.equal(await ask(h.deps), null, stuck);
+  }
+});
+
 const child = (parent: string, change: Record<string, unknown> = {}) =>
   session({ agentId: "child", labels: { "paseo.parent-agent-id": parent }, ...change });
 

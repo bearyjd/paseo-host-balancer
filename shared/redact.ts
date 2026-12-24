@@ -12,9 +12,9 @@ const RULES: [RegExp, string][] = [
   // A whole query or fragment: Paseo puts passwords, keys and pairing offers there.
   [/\b([a-z][a-z0-9+.-]*:\/\/[^\s'"?#]*[?#])[^\s'"]+/gi, "$1[redacted]"],
   [/\b(paseo\.bearer\.|bearer\s+)[^\s'",;]+/gi, "$1[redacted]"],
-  // name=value and name: value, quoted or not.
+  // name=value and name: value, quoted or not. A text that was cut may lack the closing quote.
   [
-    new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*)(?:(?:basic|bearer|token)\\s+)?("[^"]*"|'[^']*'|[^\\s&;"']+)`, "gi"),
+    new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*)(?:(?:basic|bearer|token)\\s+)?("[^"]*(?:"|$)|'[^']*(?:'|$)|[^\\s&;"']+)`, "gi"),
     "$1[redacted]",
   ],
   // Tokens known by their shape, with no name beside them.
@@ -23,5 +23,12 @@ const RULES: [RegExp, string][] = [
 
 export const redact = (text: string) => RULES.reduce((out, [rule, to]) => out.replace(rule, to), text);
 
-/** The redacted text of anything thrown. */
-export const errorText = (error: unknown) => redact(error instanceof Error ? error.message : String(error));
+/** The rules take time that grows with the square of the length, and a remote daemon writes some errors. */
+const MAX_ERROR = 4000;
+
+/** The redacted text of anything thrown. A long one is cut before a word, so that no part of a secret is left bare. */
+export function errorText(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  if (text.length <= MAX_ERROR) return redact(text);
+  return `${redact(text.slice(0, MAX_ERROR).replace(/\S+$/, ""))}[cut]`;
+}

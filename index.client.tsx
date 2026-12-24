@@ -1,5 +1,6 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { BalancerPanel } from "./client/BalancerPanel.tsx";
+import { SetupScreen } from "./client/SetupScreen.tsx";
 
 const PANEL_ID = "balancer";
 
@@ -19,7 +20,14 @@ export default function contribute(client: PluginClientContext) {
       workspaceLayout.open({ panelId: PANEL_ID });
     },
   });
+  const removeSetup = client.addSettingsScreen({
+    id: "setup",
+    title: "Host balancer",
+    icon: "Scale",
+    Component: SetupScreen,
+  });
   return () => {
+    removeSetup();
     removeCommand();
     removePanel();
   };

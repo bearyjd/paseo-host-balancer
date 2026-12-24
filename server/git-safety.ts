@@ -26,6 +26,7 @@ const NO_PROMPT = {
 
 /** git in one directory, for checks: it asks for nothing and runs no program that a repository names. */
 function gitIn(deps: Pick<Deps, "run">, cwd: string, signal: AbortSignal) {
+  let unfinished = false;
   /** Null when git did not finish: it could not start, timed out or printed too much. */
   async function git(
     args: string[],
@@ -47,6 +48,7 @@ function gitIn(deps: Pick<Deps, "run">, cwd: string, signal: AbortSignal) {
     } catch {
       // The error text is dropped on purpose: it may repeat a URL.
       signal.throwIfAborted();
+      unfinished = true;
       return null;
     }
   }
@@ -57,7 +59,7 @@ function gitIn(deps: Pick<Deps, "run">, cwd: string, signal: AbortSignal) {
     return result?.exitCode === 0 ? result.stdout.split("\0").slice(0, -1) : [];
   }
 
-  return { git, config };
+  return { git, config, unfinished: () => unfinished };
 }
 
 type Git = ReturnType<typeof gitIn>;
@@ -87,12 +89,27 @@ export async function findRepoKey(
   cwd: string,
   signal: AbortSignal,
 ): Promise<string | null> {
-  const { git, config } = gitIn(deps, cwd, signal);
+  const { git, config, unfinished } = gitIn(deps, cwd, signal);
   // Outside a repository, git still answers from the user's own configuration.
   const inside = await git(["rev-parse", "--is-inside-work-tree"]);
   if (inside?.exitCode !== 0 || inside.stdout.trim() !== "true") return null;
   const { branch } = await currentBranch(git);
-  return (await findUpstream(config, branch)).repoKey;
+  const { repoKey } = await findUpstream(config, branch);
+  // An answer that is missing would make a branch look as if it had no upstream.
+  return unfinished() ? null : repoKey;
+}
+
+/**
+ * The repository that origin names in cwd, or null. This is what a mapped checkout is compared with.
+ * Throws when git does not finish.
+ */
+export async function findOriginKey(deps: Pick<Deps, "run">, cwd: string, signal: AbortSignal): Promise<string | null> {
+  const { git, config, unfinished } = gitIn(deps, cwd, signal);
+  // Outside a repository, git still answers from the user's own configuration.
+  const inside = await git(["rev-parse", "--is-inside-work-tree"]);
+  const [url] = inside?.exitCode === 0 && inside.stdout.trim() === "true" ? await config("remote.origin.url") : [];
+  if (unfinished()) throw new Error("git did not finish");
+  return url === undefined ? null : normalizeRemoteUrl(url);
 }
 
 /**
