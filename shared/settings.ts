@@ -31,6 +31,7 @@ const isPlainAbsolutePath = (path: string) =>
 const projectHostSchema = z.strictObject({
   path: z.string().refine(isPlainAbsolutePath, "must be an absolute path without '..', NUL or newlines"),
   tools: z.array(z.string()).default(() => []),
+  allowScripts: z.boolean().optional(),
 });
 
 /**

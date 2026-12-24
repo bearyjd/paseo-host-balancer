@@ -1,6 +1,16 @@
 // Whether the caller's work can be reproduced on another host. Owned by builder "place".
 // Tests: tests/git-safety.test.ts, against real temporary repositories.
-import type { CommandResult, Deps, GitProblem, GitProblemCode, GitSafety } from "../shared/types.ts";
+import { stat } from "node:fs/promises";
+import { resolve } from "node:path";
+import type {
+  CommandResult,
+  Deps,
+  GitProblem,
+  GitProblemCode,
+  GitSafety,
+  PushedRepo,
+} from "../shared/types.ts";
+import { whatRuns } from "./paseo-config.ts";
 import { normalizeRemoteUrl } from "./project-map.ts";
 
 const LOCAL_TIMEOUT_MS = 15_000;
@@ -66,6 +76,49 @@ export async function checkGitSafety(
   async function config(key: string): Promise<string[]> {
     const result = await git(["config", "-z", "--get-all", key]);
     return result?.exitCode === 0 ? result.stdout.split("\0").slice(0, -1) : [];
+  }
+
+  /** From the commit, not the working tree: that is what a remote worktree gets. */
+  async function paseoJson(head: string): Promise<PushedRepo["paseoJson"]> {
+    const unread = { present: true, runs: "could not be read" };
+    const real = "--no-replace-objects";
+    const listed = await git([real, "ls-tree", "--full-tree", "-z", head, "--", "paseo.json"]);
+    if (listed?.exitCode !== 0) return unread;
+    if (listed.stdout === "") return { present: false, runs: null };
+    // A symlink or a directory is not followed.
+    const blob = /^100(?:644|755) blob ([0-9a-f]+)\t/.exec(listed.stdout)?.[1];
+    if (blob === undefined) return { present: true, runs: "is not a regular file" };
+    const content = await git([real, "cat-file", "blob", blob]);
+    if (content?.exitCode !== 0) return unread;
+    const runs = whatRuns(content.stdout);
+    if (runs !== null) return { present: true, runs };
+
+    // A checkout converts the blob by these attributes, so the new worktree can read otherwise.
+    const where = await git(["rev-parse", "--show-cdup", "--git-path", "info/attributes"]);
+    const [cdup, local, end] = where?.exitCode === 0 ? where.stdout.split("\n") : [];
+    if (cdup === undefined || local === undefined || end !== "") return unread;
+    // info/attributes outranks the commit's and can hide what another host would apply.
+    try {
+      if ((await stat(resolve(cwd, local))).size > 0) {
+        return { present: true, runs: "cannot be checked while .git/info/attributes is not empty" };
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return unread;
+    }
+    // --source needs git 2.40; an older git fails here.
+    const names = ["working-tree-encoding", "filter", "ident"];
+    const asked = await git([real, "check-attr", "-z", `--source=${head}`, ...names, "--", `${cdup}paseo.json`]);
+    if (asked && asked.exitCode !== 0) {
+      const version = /(\d+)\.(\d+)/.exec((await git(["version"]))?.stdout ?? "");
+      if (version && Number(version[1]) * 1000 + Number(version[2]) < 2040) {
+        const runs = `cannot be checked with git ${version[1]}.${version[2]}, which is too old for it`;
+        return { present: true, runs, remedy: "update git on this machine to 2.40 or later" };
+      }
+    }
+    const fields = asked?.exitCode === 0 ? asked.stdout.split("\0") : [];
+    if (fields.length !== names.length * 3 + 1) return unread;
+    const set = names.filter((_, i) => !["unspecified", "unset"].includes(fields[i * 3 + 2]!));
+    return { present: true, runs: set.length === 0 ? null : `is converted on checkout (${set.join(", ")} attribute)` };
   }
 
   const inside = await git(["rev-parse", "--is-inside-work-tree"]);
@@ -152,6 +205,11 @@ export async function checkGitSafety(
   if (problems.length > 0 || head === null) return unsafe();
   return {
     ok: true,
-    repo: { repoKey, branch: upstream.merge.slice("refs/heads/".length), head },
+    repo: {
+      repoKey,
+      branch: upstream.merge.slice("refs/heads/".length),
+      head,
+      paseoJson: await paseoJson(head),
+    },
   };
 }

@@ -72,7 +72,7 @@ function harness(options: Options = {}) {
           metadata: request.metadata,
           workspaceDirectory: `/trees/${request.source.worktreeSlug ?? "probe"}`,
         });
-        return { id, agents: { create: createAgent("remote", id) } };
+        return { id, agents: { create: createAgent("remote", id) }, setBaseBranch: async ({ baseRef }: { baseRef: string }) => ({ baseRef }) };
       },
       archive: async (id: string) => {
         archived.push(id);
@@ -86,7 +86,9 @@ function harness(options: Options = {}) {
         const marker = /HB-END-[0-9a-f]+/.exec(script)![0];
         const lines = script.includes("HB1 cpus")
           ? loadLines(0, options.remoteAvailableMb ?? 8000)
-          : script.includes("rev-parse")
+          : script.includes("HB-ORIGIN")
+            ? [`HB-ORIGIN ${REPO}`, "HB-PREFIX", "HB-SEED no"]
+            : script.includes("rev-parse")
             ? [HEAD]
             : [];
         return { capture: async () => ({ lines: [...lines, "", `${marker} 0 .`] }), kill: async () => {} };
@@ -131,6 +133,8 @@ function harness(options: Options = {}) {
     if (command.endsWith("branch.main.remote")) return ok("origin\0");
     if (command.endsWith("branch.main.merge")) return ok("refs/heads/main\0");
     if (command.endsWith("remote.origin.url")) return ok(`${REPO}\0`);
+    if (command.includes("ls-tree")) return ok("");
+    if (command.includes("cat-file")) return ok("");
     if (command.startsWith("ls-remote")) return ok(`${HEAD}\trefs/heads/main\n`);
     return { exitCode: 1, stdout: "", stderr: "" };
   };
