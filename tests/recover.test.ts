@@ -52,7 +52,6 @@ const record = (extra: Partial<StartRecord> = {}): StartRecord => ({
   nonce: NONCE,
   serverId: "srv-1",
   workspaceId: "wks_made",
-  agentId: "agent-made",
   at: clock.now() - LONGEST_START_MS,
   ...extra,
 });
@@ -121,7 +120,10 @@ function daemon(host: Host = {}) {
     agents: {
       list: async (options: any) => {
         assert.equal(options.includeBackground, true);
-        const all = (host.agents ?? []).map((entry) => ({ agent: entry }));
+        // As the daemon: archived agents only when asked for.
+        const all = (host.agents ?? [])
+          .filter((entry) => options.filter?.includeArchived || !("archivedAt" in entry))
+          .map((entry) => ({ agent: entry }));
         return page(all, options.page.cursor);
       },
     },
@@ -201,11 +203,10 @@ test("a corrupt file is set aside and does not stop the others being read", () =
   assert.match(lines.at(-1)!, /cannot read the start records/);
 });
 
-test("the workspace a record names is archived and the record cleared, when no agent is left in it", async () => {
+test("the workspace a record names is archived and the record cleared, when no agent is in it", async () => {
   const users = workspace({ id: "wks_user", workspaceDirectory: "/home/me/project", metadata: {} });
-  const gone = agent({ id: "agent-gone", archivedAt: "then" });
   const elsewhere = agent({ id: "agent-user", workspaceId: "wks_user", status: "running" });
-  const h = await recoverFrom({ workspaces: [users, workspace()], agents: [elsewhere, gone] });
+  const h = await recoverFrom({ workspaces: [users, workspace()], agents: [elsewhere] });
   assert.deepEqual(h.archived, ["archive wks_made"]);
   assert.deepEqual(h.records.list(), []);
   assert.match(h.lines.join("\n"), /archived workspace wks_made on server srv-1/);
@@ -230,6 +231,13 @@ test("anything not confirmed, or possibly in use, is left alone, kept and logged
       (status): [string, Host, RegExp] => [status, { agents: [agent({ status })] }, /cannot show that nobody has used/],
     ),
     ["another agent", { agents: [agent({ id: "agent-user" })] }, /cannot show that nobody has used/],
+    // Archiving would remove the ignored files the user may have left there.
+    ["archived agent", { agents: [agent({ archivedAt: "then" })] }, /cannot show that nobody has used/],
+    [
+      "archived agent on a later page",
+      { agents: [agent({ id: "agent-user", workspaceId: "wks_user" }), agent({ archivedAt: "then" })] },
+      /cannot show that nobody has used/,
+    ],
     ["terminal", { terminals: (scope) => (scope.workspaceId === "wks_made" ? [{}] : []) }, /live terminal/],
     ["terminal in its directory", { terminals: (scope) => (scope.cwd === `/trees/${NONCE}` ? [{}] : []) }, /live terminal/],
     ["terminals unchecked", { terminals: () => assert.fail("no terminal worker") }, /terminals could not be checked/],
@@ -253,11 +261,19 @@ test("anything not confirmed, or possibly in use, is left alone, kept and logged
   }
 });
 
-test("a pick_host workspace with an agent in it is left alone", async () => {
-  const { agentId: _, ...picked } = record();
-  const h = await recoverFrom({ agents: [agent()] }, picked);
+test("a workspace whose record names an agent the host does not list is left alone", async () => {
+  const left = record({ agentId: "agent-made" });
+  const h = await recoverFrom({ agents: [agent({ id: "agent-user", workspaceId: "wks_user" })] }, left);
   assert.deepEqual(h.archived, []);
-  assert.equal(h.records.list().length, 1);
+  assert.deepEqual(h.records.list(), [left]);
+  assert.match(h.lines.join("\n"), /left alone: workspace wks_made.*does not list its agent agent-made/);
+
+  // Listed somewhere else, it is not in this one.
+  const listed = await recoverFrom({ agents: [agent({ workspaceId: "wks_user" })] }, left);
+  assert.deepEqual(listed.archived, ["archive wks_made"]);
+
+  const gone = await recoverFrom({ workspaces: [] }, left);
+  assert.deepEqual(gone.records.list(), []);
 });
 
 test("a record of which nothing is left on the host is cleared", async () => {
