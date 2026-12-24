@@ -273,7 +273,10 @@ export interface PushedRepo {
   repoKey: string;
   /** Branch name on the remote, without refs/heads/. */
   branch: string;
-  /** Full commit id of the local HEAD, which is on that branch but need not be its tip. */
+  /**
+   * Full commit id of the local HEAD. It need not be the tip of that branch, and after a force push
+   * that was not fetched here it can be on another branch of the remote only.
+   */
   head: string;
   /**
    * paseo.json at the root of head. `runs` says why it would run something, else it is null.

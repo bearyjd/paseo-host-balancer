@@ -257,12 +257,16 @@ test("in a partial clone, the check does not fetch the commit it asks about", as
   }
 });
 
-test("a replace ref cannot make an unpushed commit look pushed", async () => {
+test("a replace ref or a graft cannot make an unpushed commit look pushed", async () => {
   const f = fixture();
   const theirs = othersPush(f);
   git(f.work, "fetch", "-q");
   const mine = commit(f.work, "mine.txt", "mine\n");
   git(f.work, "replace", "--graft", theirs, mine);
+  git(f.work, "merge-base", "--is-ancestor", mine, theirs);
+  assert.deepEqual(codes(await check(f.work)), ["not-pushed"]);
+  git(f.work, "replace", "-d", theirs);
+  writeFileSync(join(f.work, ".git", "info", "grafts"), `${theirs} ${mine}\n`);
   git(f.work, "merge-base", "--is-ancestor", mine, theirs);
   assert.deepEqual(codes(await check(f.work)), ["not-pushed"]);
 });

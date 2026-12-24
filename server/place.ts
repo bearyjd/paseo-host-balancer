@@ -118,9 +118,12 @@ const NO_BASE: Record<string, string> = {
     "no branch on origin has your commit, as that host sees it; the branch may have been force-pushed or deleted. " +
     "Run git fetch in your checkout and compare",
   "HB-SHALLOW":
-    "the mapped checkout on that host is a shallow clone that does not reach your commit; " +
-    "run git fetch --unshallow in it",
+    "the mapped checkout on that host is a shallow clone in which no branch of origin reaches your commit; " +
+    "run git fetch --unshallow in it, and if that does not help, check that your commit is still on origin",
 };
+/** git without what a checkout can add to or change in history, and without fetching a missing commit. */
+const PLAIN_GIT =
+  "GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= GIT_GRAFT_FILE=/dev/null git --no-replace-objects";
 
 /**
  * The branch a worktree is cut from, and the scripts that make and delete it. Paseo takes a name as
@@ -138,15 +141,16 @@ function baseBranch(head: string) {
   return {
     ref,
     create: [
-      `on=$(git --no-replace-objects for-each-ref --count=1 --contains ${head} refs/remotes/origin/)`,
+      // Prints the commit unless a branch of origin has it. One walk, however many branches there are.
+      `missing=$(${PLAIN_GIT} rev-list -n 1 ${head} --not --remotes=origin)`,
       "failed=$?",
-      'if [ -n "$on" ]; then',
+      'if [ $failed -eq 0 ] && [ -z "$missing" ]; then',
       // The empty old value: only a new ref is made.
       `git update-ref --no-deref ${ref} ${head} '' &&`,
       `[ "$(git for-each-ref --format='%(refname) %(objectname)' ${ref})" = '${ref} ${head}' ]`,
       'elif [ "$(git rev-parse --is-shallow-repository)" = true ]; then echo HB-SHALLOW',
       // It also fails for a commit that is not here, which then was not on origin to fetch.
-      `elif [ $failed -eq 0 ] || ! git cat-file -e ${head}; then echo HB-NOT-ON-ORIGIN`,
+      `elif [ $failed -eq 0 ] || ! ${PLAIN_GIT} cat-file -e ${head}; then echo HB-NOT-ON-ORIGIN`,
       "else false; fi",
     ].join("\n"),
     // Deleted only while it still points where it was put.

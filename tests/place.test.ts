@@ -1380,6 +1380,10 @@ test("the base branch script refuses a commit that only looks as if origin has i
   git(root, "commit", "-q", "--allow-empty", "-m", "on top");
   git(root, "replace", theirs, "HEAD");
   assert.deepEqual(sh(root, create), refused);
+  git(root, "replace", "-d", theirs);
+  writeFileSync(join(root, ".git", "info", "grafts"), `${theirs} ${head}\n`);
+  git(root, "merge-base", "--is-ancestor", head, theirs);
+  assert.deepEqual(sh(root, create), refused);
   assert.equal(git(root, "for-each-ref", ref), "");
 });
 
@@ -1401,6 +1405,23 @@ test("a shallow mapped checkout that does not reach the commit says so", async (
   assert.match(failed(await h.result).error, /shallow clone .* git fetch --unshallow/);
 });
 
+test("the base branch script does not fetch a commit that is missing from a partial clone", async (t) => {
+  const { root, git, sh } = sandbox(t);
+  git(root, "init", "-q", "-b", "main", "origin");
+  const origin = join(root, "origin");
+  git(origin, "config", "uploadpack.allowFilter", "true");
+  git(origin, "config", "uploadpack.allowAnySHA1InWant", "true");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "one");
+  const mapped = join(root, "mapped");
+  git(root, "clone", "-q", "--filter=blob:none", `file://${origin}`, mapped);
+  git(origin, "commit", "-q", "--allow-empty", "-m", "dropped");
+  const head = git(origin, "rev-parse", "HEAD");
+  const { create } = await baseScripts(head);
+  const objects = git(mapped, "count-objects", "-v");
+  assert.deepEqual(sh(mapped, create), { exitCode: 0, lines: ["HB-NOT-ON-ORIGIN"] });
+  assert.equal(git(mapped, "count-objects", "-v"), objects);
+});
+
 test("a failure to look for the commit on origin is a failure, not an answer", async (t) => {
   const { root, git, sh } = sandbox(t);
   git(root, "init", "-q", "-b", "main");
@@ -1408,7 +1429,7 @@ test("a failure to look for the commit on origin is a failure, not an answer", a
   git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
   const { create } = await baseScripts(git(root, "rev-parse", "HEAD"));
   const real = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-  writeFileSync(join(root, "git"), `#!/bin/sh\n[ "$2" = for-each-ref ] && exit 128\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(root, "git"), `#!/bin/sh\n[ "$2" = rev-list ] && exit 128\nexec '${real}' "$@"\n`, { mode: 0o755 });
   const answer = sh(root, create, { PATH: `${root}:${process.env.PATH}` });
   assert.notEqual(answer.exitCode, 0);
 });

@@ -30,7 +30,7 @@ const NO_PROMPT = {
  * the tip that a fresh `git ls-remote` of that upstream branch reports, or an ancestor of it. When
  * that tip was never fetched here, HEAD must be on the local tracking ref. That ref can be out of
  * date, so it does not prove that the remote still has the commit: prepareRemote() asks again on
- * the other host, after its own fetch. Nothing is fetched here. Every problem found is reported.
+ * the other host, after its own fetch. No branch is fetched here. Every problem found is reported.
  * git runs through deps.run without a shell, with GIT_TERMINAL_PROMPT=0 and a timeout, and must
  * never wait for a password. A failure to check is a problem, not a pass. Remote URLs may carry credentials: they are never logged or returned,
  * including inside git's error text; only the repoKey leaves this function. Rejects only on
@@ -126,8 +126,9 @@ export async function checkGitSafety(
   /** Whether head was pushed to the upstream branch, whose tip on the remote is another commit. */
   async function isBehind(ref: string, head: string, tip: string): Promise<boolean> {
     // A partial clone would otherwise fetch a commit it does not have. git before 2.45 does not know
-    // the first variable; the second leaves it no way to reach a remote.
-    const offline = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" };
+    // the first variable; the second leaves it no way to reach a remote. Grafts, like replace refs,
+    // are a local rewriting of history that the remote does not have.
+    const offline = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_GRAFT_FILE: "/dev/null" };
     const isAncestor = async (of: string) =>
       (await git(["--no-replace-objects", "merge-base", "--is-ancestor", head, of], LOCAL_TIMEOUT_MS, offline))?.exitCode === 0;
     const known = await git(["cat-file", "-e", tip], LOCAL_TIMEOUT_MS, offline);
