@@ -1,0 +1,135 @@
+// A plugin reload evaluates the client bundle again in the same app. This runs the real panel that
+// way: transpiled, evaluated twice, with just enough of React to press the button and read it.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import ts from "typescript";
+import * as format from "../client/format.ts";
+import * as redact from "../shared/redact.ts";
+import * as rpc from "../shared/rpc.ts";
+
+const { outputText } = ts.transpileModule(readFileSync(new URL("../client/BalancerPanel.tsx", import.meta.url), "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+});
+
+type Answer = () => object;
+
+/** Evaluates the panel afresh and mounts it. */
+function openPanel(workspaceId: string, status: Answer) {
+  const cells: any[] = [];
+  let cursor = 0;
+  let effects: (() => void)[] = [];
+  let tree: any;
+  let open = true;
+  let starts = 0;
+
+  const react = {
+    useState(initial: any) {
+      const i = cursor++;
+      if (!(i in cells)) cells[i] = typeof initial === "function" ? initial() : initial;
+      const set = (next: any) => {
+        cells[i] = typeof next === "function" ? next(cells[i]) : next;
+        queueMicrotask(render);
+      };
+      return [cells[i], set];
+    },
+    useRef: (initial: any) => (cells[cursor++] ??= { current: initial }),
+    useEffect(run: () => any, deps: unknown[]) {
+      const i = cursor++;
+      const last = cells[i];
+      if (last && deps.every((dep, j) => dep === last.deps[j])) return;
+      effects.push(() => {
+        last?.cleanup?.();
+        cells[i] = { deps, cleanup: run() };
+      });
+    },
+  };
+  const calls = new Map<unknown, Answer>([
+    [rpc.overviewRpc, () => ({ ok: false, error: "not read in this test" })],
+    [rpc.startRpc, () => ({ requestId: `sent-${++starts}` })],
+    [rpc.startStatusRpc, status],
+  ]);
+  const jsx = (type: unknown, props: object) => ({ type, props });
+  const modules: Record<string, unknown> = {
+    react,
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
+    "react-native": { Pressable: "Pressable", Text: "Text", View: "View" },
+    "@getpaseo/plugin/client": { useHosts: () => [], useRpc: (contract: unknown) => async () => calls.get(contract)!() },
+    "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView", TextInput: "TextInput" },
+    "./format.ts": format,
+    "../shared/redact.ts": redact,
+    "../shared/rpc.ts": rpc,
+  };
+  const exports: any = {};
+  new Function("require", "exports", outputText)((name: string) => modules[name], exports);
+
+  function render() {
+    if (!open) return;
+    cursor = 0;
+    tree = exports.BalancerPanel({ workspaceId, theme: { colors: {} } });
+    for (const effect of effects.splice(0)) effect();
+  }
+  function find(testID: string, node: any): any {
+    if (Array.isArray(node)) return node.map((child) => find(testID, child)).find(Boolean);
+    if (!node?.props) return undefined;
+    return node.props.testID === testID ? node : find(testID, node.props.children);
+  }
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  render();
+
+  return {
+    settle,
+    shown: (testID: string) => JSON.stringify(find(testID, tree)?.props.children) ?? "",
+    async pressStart() {
+      find("hb-prompt", tree).props.onChangeText("do the task");
+      find("hb-provider", tree).props.onChangeText("claude/small");
+      await settle();
+      find("hb-start", tree).props.onPress();
+      await settle();
+    },
+    close() {
+      open = false;
+      for (const cell of cells) cell?.cleanup?.();
+    },
+  };
+}
+
+const running = () => ({ state: "running" });
+const unknown = () => ({ state: "unknown" });
+const done = () => ({ state: "done", result: { ok: true, message: "started", agent: null } });
+
+test("after a reload during a start, the panel says its outcome is no longer known", async () => {
+  const before = openPanel("wks_reload", running);
+  await before.pressStart();
+  before.close();
+
+  const after = openPanel("wks_reload", unknown);
+  await after.settle();
+  assert.match(after.shown("hb-result"), /no longer known/);
+  after.close();
+});
+
+test("the old panel hearing 'unknown' first does not make the new one forget", async () => {
+  // The daemon starts the new server before the app replaces the old panel.
+  const before = openPanel("wks_race", unknown);
+  await before.pressStart();
+  assert.match(before.shown("hb-result"), /no longer known/);
+  before.close();
+
+  const after = openPanel("wks_race", unknown);
+  await after.settle();
+  assert.match(after.shown("hb-result"), /no longer known/);
+  after.close();
+});
+
+test("a start the panel saw finish is not asked about again", async () => {
+  const before = openPanel("wks_done", done);
+  await before.pressStart();
+  assert.match(before.shown("hb-result"), /started/);
+  before.close();
+
+  const after = openPanel("wks_done", unknown);
+  await after.settle();
+  assert.equal(after.shown("hb-result"), "");
+  after.close();
+});

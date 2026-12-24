@@ -1,6 +1,6 @@
 // What the panel shows, as plain functions so that they can be tested without an app.
 // Tests: tests/format.test.ts
-import type { HostRow } from "../shared/rpc.ts";
+import type { HostRow, Overview } from "../shared/rpc.ts";
 
 const gb = (mb: number) => (mb / 1024).toFixed(1);
 
@@ -35,8 +35,22 @@ export const isProviderModel = (text: string) => /^[^/\s]+\/\S+$/.test(text.trim
 /** Matches the request id the server accepts. */
 export const newRequestId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10).padEnd(8, "0")}`;
 
+/** Asks until the read is finished. Each ask waits on the server, so this does not spin. */
+export async function finishedOverview(ask: () => Promise<Overview>, wanted: () => boolean): Promise<Overview> {
+  let overview = await ask();
+  while (!overview.ok && overview.pending && wanted()) overview = await ask();
+  return overview;
+}
+
 /** For a start the plugin does not know. A request it refused never got there, so say why. */
 export function unknownStart(sendError: string | undefined): string {
-  const next = "The plugin has no record of this start. Check the agent list before pressing again.";
-  return sendError === undefined ? next : `The start request failed: ${sendError}\n${next}`;
+  // A request that failed most likely never arrived, so it is not said that an agent may run.
+  if (sendError !== undefined) {
+    const check = "The plugin has no record of this start. Check the agent list before pressing again.";
+    return `The start request failed: ${sendError}\n${check}`;
+  }
+  return (
+    "The plugin has no record of this start, so its outcome is no longer known. " +
+    "An agent may have been started: check the agents on every host before pressing again."
+  );
 }

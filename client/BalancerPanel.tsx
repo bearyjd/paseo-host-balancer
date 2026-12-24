@@ -4,6 +4,7 @@ import { useHosts, useRpc, type PluginWorkspacePanelProps } from "@getpaseo/plug
 import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import { errorText } from "../shared/redact.ts";
 import {
   overviewRpc,
   startRpc,
@@ -12,16 +13,19 @@ import {
   type Overview,
   type StartResult,
 } from "../shared/rpc.ts";
-import { hostTitle, isProviderModel, loadLines, newRequestId, unknownStart } from "./format.ts";
+import { finishedOverview, hostTitle, isProviderModel, loadLines, newRequestId, unknownStart } from "./format.ts";
 
 const POLL_MS = 1000;
 
-/** Starts still running, by workspace, so that a panel opened again waits for its own. */
-const running = new Map<string, string>();
+/**
+ * Starts not seen to finish, by workspace, so that a panel opened again asks for its own. Kept on
+ * globalThis: a plugin reload evaluates this bundle again, and a module's own variables are new then.
+ */
+const RUNNING = Symbol.for("paseo-host-balancer.running-starts");
+const realm = globalThis as unknown as Record<symbol, Map<string, string> | undefined>;
+const running = (realm[RUNNING] ??= new Map<string, string>());
 /** The last provider and mode used, for the next time the panel opens. */
 const lastUsed = { provider: "", modeId: "" };
-
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspacePanelProps) {
   const readOverview = useRpc(overviewRpc);
@@ -51,7 +55,11 @@ export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspac
     setReading(true);
     let next: Overview;
     try {
-      next = await readOverview({ workspaceId });
+      const requestId = newRequestId();
+      next = await finishedOverview(
+        () => readOverview({ workspaceId, requestId }),
+        () => mine === latest.current,
+      );
     } catch (error) {
       next = { ok: false, error: errorText(error) };
     }
@@ -78,7 +86,9 @@ export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspac
           timer = setTimeout(poll, POLL_MS);
           return;
         }
-        running.delete(workspaceId);
+        // An unknown start stays until the next press: a panel about to be replaced by a reload can
+        // be the one that hears of it.
+        if (status.state === "done") running.delete(workspaceId);
         setJob(null);
         setTrouble("");
         if (status.state === "unknown") {

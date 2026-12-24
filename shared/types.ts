@@ -92,7 +92,28 @@ export type ProbeWorkspaceProvider = (
   signal: AbortSignal,
 ) => Promise<string>;
 
+/** What one start is creating on a remote host. IDs and a time only. */
+export interface StartRecord {
+  /** The worktree's slug, also put in the workspace's metadata. */
+  nonce: string;
+  serverId: string;
+  /** The id chosen for the workspace before the create request. */
+  workspaceId: string;
+  /** The id chosen for the agent, once its create request is made. */
+  agentId?: string | undefined;
+  /** When the workspace's create request was made. */
+  at: number;
+}
+
+/** Kept on disk. Implemented by server/records.ts. */
+export interface StartRecords {
+  save(record: StartRecord): void;
+  remove(nonce: string): void;
+  list(): StartRecord[];
+}
+
 export interface PlaceDeps extends Deps {
+  records: StartRecords;
   remote: RemoteCommandRunner;
   probeWorkspace: ProbeWorkspaceProvider;
   /** The plugin log, the only record that survives a cancelled call or a stopping plugin. */

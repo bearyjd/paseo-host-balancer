@@ -22,14 +22,25 @@ import type {
   StepReport,
 } from "../shared/types.ts";
 import type { createSettingsSchema } from "../shared/settings.ts";
+import { errorText } from "../shared/redact.ts";
 import { checkGitSafety } from "./git-safety.ts";
 import { readLocalLoad, readRemoteLoad } from "./load.ts";
-import { prepareRemote, releaseRemote } from "./place.ts";
+import { bounded, prepareRemote, releaseRemote } from "./place.ts";
 import { canArchiveSafely, localExclusion, probeTargets, selectRemoteTargets } from "./project-map.ts";
 import { chooseHost } from "./score.ts";
 
 export const TOOL_NAME = "pick_host";
 export const RELEASE_TOOL_NAME = "release_host";
+/** Listing hosts asks the daemon only, so it has a short limit of its own. */
+export const LIST_HOSTS_TIMEOUT_MS = 10_000;
+
+async function listHosts(clock: Deps["clock"], paseo: Deps["paseo"], signal: AbortSignal) {
+  try {
+    return await bounded(clock, paseo.hosts.list(), LIST_HOSTS_TIMEOUT_MS, signal);
+  } catch (error) {
+    throw new Error(`listing the hosts failed: ${errorText(error)}`);
+  }
+}
 
 const DESCRIPTION = [
   "Choose which host (computer) a new agent should run on, by current load, and prepare a workspace there.",
@@ -119,7 +130,6 @@ async function timed<T>(deps: Pick<Deps, "clock">, steps: StepReport[], step: st
   }
 }
 
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const hostName = (host: HostRef) => (host.isLocal ? "the local host" : `"${host.label || host.serverId}"`);
 
 /**
@@ -139,7 +149,7 @@ export async function decideHost(
   const deadlineMs = tuning.probeDeadlineMs;
   signal.throwIfAborted();
   const [directory, safety] = await Promise.all([
-    timed(deps, steps, "hosts", () => deps.paseo.hosts.list()),
+    timed(deps, steps, "hosts", () => listHosts(deps.clock, deps.paseo, signal)),
     timed(deps, steps, "git", () => checkGitSafety(deps, query.cwd, signal)),
   ]);
   signal.throwIfAborted();
@@ -225,9 +235,8 @@ function describeRanked(choice: Choice): string {
 }
 
 const MODE_NOTE =
-  "Set settings.modeId: without it an agent of another provider may stop on an approval nobody sees. " +
-  "Running unattended needs at least mode 'auto' for Claude and 'full-access' for Codex; " +
-  "do not give it more permission than the user has given you.";
+  "Unattended work may stop at an approval that nobody sees. The mode is the user's choice: " +
+  "set settings.modeId to the mode the user chose, or leave settings out if they chose none.";
 
 function createAgentStep(serverId: string | null, workspaceId: string | null): string {
   const call = {
@@ -236,7 +245,7 @@ function createAgentStep(serverId: string | null, workspaceId: string | null): s
     provider: "<provider/model>",
     title: "<short title>",
     initialPrompt: "<the whole task; the agent does not see this conversation>",
-    settings: { modeId: "<mode>" },
+    settings: { modeId: "<mode the user chose>" },
   };
   return `Next step: call Paseo's create_agent with ${JSON.stringify(call)}. ${MODE_NOTE}`;
 }
@@ -409,7 +418,7 @@ export function createReleaseHostTool(deps: PickDeps) {
       const { serverId, workspaceId } = parsed.data;
       try {
         signal.throwIfAborted();
-        const directory = await paseo.hosts.list();
+        const directory = await listHosts(deps.clock, paseo, signal);
         if (serverId === directory.self.serverId) {
           return refuse("pick_host prepares no workspace on the local host.");
         }

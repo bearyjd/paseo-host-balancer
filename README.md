@@ -33,13 +33,15 @@ In a workspace, open the Command Center and choose "Start on best host", or open
 
 Type the task, a `provider/model` and optionally a mode, then press **Start on best host**. The agent is started on the host chosen at that moment, by the same rules as `pick_host`: in this workspace's own checkout on the local host, or in a new worktree on a remote one. Nothing starts without that press. There is no calling agent here, so `release_host` does not apply: archive a remote workspace yourself when you are done.
 
-The load is read when the panel opens and when you press **Refresh**.
+The load is read when the panel opens and when you press **Refresh**. A read that takes longer than one request may is asked for again until it is done, and gives up after 90 s. Listing the connected hosts has its own limit of 10 s, in the panel and in both tools.
+
+The plugin keeps the outcome of the last 50 finished starts. For an older one, or one that was still running when the plugin reloaded, the panel says that the outcome is no longer known, and says it again when reopened until you press the button again. Restarting or reloading the app itself forgets a running start without saying so.
 
 ## The `pick_host` tool
 
 Agents get a tool called `pick_host`. It reads the load of the local host and of every connected host that has the repository, picks one, and says why and which hosts it skipped.
 
-It does **not** start the agent. It returns `serverId` and `workspaceId`, and the calling agent passes them to Paseo's own `create_agent`, so that the new agent reports back to its caller. Set `settings.modeId` there: an agent that has to ask for approval on another host waits where nobody is looking.
+It does **not** start the agent. It returns `serverId` and `workspaceId`, and the calling agent passes them to Paseo's own `create_agent`, so that the new agent reports back to its caller. Unattended work may stop at an approval, and on another host it waits where nobody is looking. The mode is the user's choice: the calling agent sets `settings.modeId` there only to a mode the user chose.
 
 | Input | Meaning |
 | --- | --- |
@@ -57,7 +59,7 @@ Paseo's `archive_workspace` works only on the local host, so the plugin adds `re
 
 It only archives a worktree that `pick_host` prepared for that same agent, and it never forces: the remote daemon refuses when an agent is still running there or a file is not committed, and the reason is returned. If the daemon archives the workspace but cannot remove its directory, the answer says so. Commits that were not pushed do not block it. They stay on the `hb-...` branch in the mapped checkout on that host, which archiving leaves behind.
 
-Reading a remote host's load needs one background workspace there, titled `host-balancer probe`. It is created on first use and reused.
+Reading a remote host's load needs one background workspace there, titled `host-balancer probe`. It is created on first use and reused. It is recognised by a mark in its metadata, not by its title, so a workspace of yours with that title is left alone.
 
 ## Setup
 
@@ -99,6 +101,7 @@ The cost of a host is `load1 / cpus + memoryWeight x memory used share + swapWei
 ## Limits
 
 - Linux hosts only: load is read from `/proc`.
+- Error text from a host connection is redacted by pattern: URL credentials, queries and fragments, bearer tokens, `password=`-like pairs and a few known token shapes. A secret written any other way is not recognised.
 - Uncommitted work is not copied to a remote host.
 - Files marked `assume-unchanged` or `skip-worktree` are not seen as changes.
 - Anything that can write the repository's `.git/config` can make the plugin's `git` calls run commands as the daemon user, for example through `core.sshCommand`. Paseo's own git calls share much of this.
@@ -107,7 +110,20 @@ The cost of a host is `load1 / cpus + memoryWeight x memory used share + swapWei
 
 ### Leftovers
 
-A plugin reload, an update or a daemon restart during a remote start can leave a worktree or a running agent on the remote host, because the plugin's connections close before it can clean up. A cancelled call's answer reaches nobody either. The plugin log records the id of each workspace and agent before creating it, and a line starting `COULD NOT ARCHIVE` for anything it could not remove. Check `paseo plugin logs host-balancer` and archive those on that host.
+A plugin reload, an update or a daemon restart during a remote start can leave a worktree or a running agent on the remote host, because the plugin's connections close before it can clean up.
+
+Before it asks a remote host to create a worktree or an agent, the plugin records the start in `<paseo home>/plugin-data/host-balancer/starts/`, one file per start, holding ids and a time only, readable by its owner only. `<paseo home>` is `PASEO_HOME`, or `~/.paseo`. The record is removed when the start completes or its cleanup succeeds. A workspace that `pick_host` has returned is complete and is never treated as left over. A file that cannot be read is renamed to `.corrupt` and ignored.
+
+A later run of the plugin goes through the records it finds. Paseo gives a plugin no access when it starts, so this begins the first time an agent opens a session or takes a turn, or the app panel asks for something. A record is not touched until it is more than seven and a half minutes old, because the old start may still be running. Then the recorded workspace is archived, without force, only if:
+
+- its host is online and its daemon is 0.22 or later;
+- exactly one workspace there carries the record's random mark, in a `hb-...` directory;
+- it holds no agent but the one the record names, and that agent is closed, is not waiting for a permission, and is not waiting on background work or on an agent it started;
+- the remote daemon does not refuse, for example over a file that is not committed.
+
+Otherwise it is left alone, the record is kept, the plugin log says why, and the next run tries again. An idle agent, or one that ended in an error, is left alone too, because Paseo does not tell a plugin whether a subagent or workflow it started is still running. Its workspace stays until the agent is closed or you archive it yourself. A record of which the host has nothing left is removed. The local branch in the mapped checkout stays, as with any archive.
+
+This does not cover everything. A cancelled call's answer reaches nobody: if the cancel arrives after `pick_host` has finished, the workspace counts as handed over. A create that the host finishes after the record was checked is not seen. The probe workspace and agents started on the local host are not recorded. The plugin log records the id of each workspace and agent before creating it, and a line starting `COULD NOT ARCHIVE` or `left alone` for what it could not remove. Check `paseo plugin logs host-balancer` and archive those on that host.
 
 ## License
 
