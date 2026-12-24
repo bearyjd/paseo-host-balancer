@@ -16,8 +16,6 @@ test("every form of one remote gives one key", () => {
     "git@example.com:owner/repo.git",
     "git@example.com:owner/repo",
     "example.com:owner/repo/",
-    "ssh://git@example.com/owner/repo.git",
-    "ssh://git@EXAMPLE.com:22/owner/repo",
     "https://example.com/owner/repo.git",
     "https://example.com:443/owner/repo/",
     "https://user:token@example.com/owner/repo.git",
@@ -31,7 +29,7 @@ test("every form of one remote gives one key", () => {
 
 test("repos that differ keep different keys", () => {
   assert.equal(normalizeRemoteUrl("https://example.com/Owner/Repo"), "example.com/Owner/Repo");
-  assert.equal(normalizeRemoteUrl("ssh://example.com:2222/owner/repo"), "example.com:2222/owner/repo");
+  assert.equal(normalizeRemoteUrl("ssh://example.com:2222/owner/repo"), "example.com:2222//owner/repo");
 });
 
 test("what is not a remote URL with a host has no key", () => {
@@ -74,7 +72,13 @@ function directory(
   } as unknown as HostDirectory;
 }
 
-const SAFE: GitSafety = { ok: true, repo: { repoKey: KEY, branch: "main", head: "a".repeat(40) } };
+const REPO_AT_HEAD = {
+  repoKey: KEY,
+  branch: "main",
+  head: "a".repeat(40),
+  paseoJson: { present: false, runs: null as string | null },
+};
+const SAFE: GitSafety = { ok: true, repo: REPO_AT_HEAD };
 const UNSAFE: GitSafety = {
   ok: false,
   repoKey: KEY,
@@ -99,7 +103,7 @@ const codes = (result: ReturnType<typeof selectRemoteTargets>) => result.exclude
 
 test("a mapped, online host is a target, with the path from the map", () => {
   assert.deepEqual(select([tower]), {
-    targets: [{ host: { serverId: "srv-1", label: "tower", isLocal: false }, path: "/srv/repo" }],
+    targets: [{ host: { serverId: "srv-1", label: "tower", isLocal: false }, path: "/srv/repo", allowScripts: undefined }],
     excluded: [],
   });
 });
@@ -283,4 +287,67 @@ test("the load panel probes each online remote host with a mapped path, whatever
   assert.deepEqual(probeTargets({ projects: map, directory: hosts }), [
     { host: { serverId: "srv-1", label: "tower", isLocal: false }, path: "/srv/a" },
   ]);
+});
+
+test("an scp-like absolute path and a relative one have different keys", () => {
+  assert.equal(normalizeRemoteUrl("git@example.com:/owner/repo.git"), "example.com//owner/repo");
+  assert.equal(normalizeRemoteUrl("example.com://owner/repo/"), null);
+  assert.equal(normalizeRemoteUrl("git@example.com://owner/repo/"), "example.com//owner/repo");
+  assert.equal(normalizeRemoteUrl("git@example.com:owner/repo.git"), KEY);
+});
+
+test("ssh:// is the absolute path that host:/path is, and neither is the relative one", () => {
+  for (const url of [
+    "ssh://git@example.com/owner/repo.git",
+    "ssh://git@EXAMPLE.com:22/owner/repo",
+    "git+ssh://example.com/owner/repo",
+    "ssh+git://example.com/owner/repo",
+    "example.com:/owner/repo",
+  ]) {
+    assert.equal(normalizeRemoteUrl(url), "example.com//owner/repo", url);
+  }
+  // A home directory is not an absolute path, over either form.
+  assert.equal(normalizeRemoteUrl("ssh://example.com/~/repo"), "example.com/~/repo");
+  assert.equal(normalizeRemoteUrl("example.com:~/repo"), "example.com/~/repo");
+});
+
+const RUNS: GitSafety = {
+  ok: true,
+  repo: { ...REPO_AT_HEAD, paseoJson: { present: true, runs: "sets worktree.setup" } },
+};
+const selectFor = (map: ProjectMap, safety: GitSafety) =>
+  selectRemoteTargets({ projects: map, directory: directory([tower]), needs: [], safety });
+
+test("a paseo.json that would run something needs allowScripts for that host", () => {
+  const refused = selectFor(projects, RUNS);
+  assert.deepEqual(refused.targets, []);
+  assert.equal(refused.excluded[0]!.code, "scripts-not-allowed");
+  assert.match(refused.excluded[0]!.message, /sets worktree\.setup.*"allowScripts": true/);
+
+  const allowed = { [URL_]: { tower: { path: "/srv/repo", tools: [], allowScripts: true } } };
+  assert.equal(selectFor(allowed, RUNS).targets[0]!.allowScripts, true);
+  const denied = { [URL_]: { tower: { path: "/srv/repo", tools: [], allowScripts: false } } };
+  assert.equal(selectFor(denied, RUNS).excluded[0]!.code, "scripts-not-allowed");
+  assert.equal(selectFor(denied, SAFE).targets.length, 1);
+});
+
+test("two entries that disagree on allowScripts are not guessed between", () => {
+  const entry = { path: "/srv/repo", tools: [] };
+  const both = {
+    [URL_]: { tower: { ...entry, allowScripts: true } },
+    ["https://example.com/owner/repo"]: { tower: entry },
+  };
+  for (const safety of [SAFE, RUNS]) {
+    const { targets, excluded } = selectFor(both, safety);
+    assert.deepEqual(targets, []);
+    assert.match(excluded[0]!.message, /conflicting/);
+  }
+});
+
+test("a remedy other than allowing scripts replaces that advice", () => {
+  const paseoJson = { present: true, runs: "cannot be checked", remedy: "update git" };
+  const old: GitSafety = { ok: true, repo: { ...REPO_AT_HEAD, paseoJson } };
+  const [excluded] = selectFor(projects, old).excluded;
+  assert.match(excluded!.message, /cannot be checked; update git$/);
+  assert.doesNotMatch(excluded!.message, /allowScripts/);
 });

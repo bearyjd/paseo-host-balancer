@@ -15,11 +15,17 @@ Fixed in 0.2.0, checked against fake hosts only:
 | Low | The panel's overview gave up before a long `probeDeadlineMs`, and listing hosts had no limit of its own. | The overview limit is 90 s, and listing hosts has a limit of 10 s. |
 | Unverified | Error text from a host connection was passed on without redaction. | It is redacted, by pattern only. |
 
+Fixed after 0.2.0, checked against fake hosts and temporary repositories only:
+
+| Severity | Finding | Now |
+| --- | --- | --- |
+| Medium | A repository's `paseo.json` scripts ran on the remote host, with no opt-in or refusal. | Refused unless the host's project map entry has `allowScripts`. The worktree is cut from a branch the plugin makes at the checked commit, so no branch or tag on `origin` can take its place. |
+| Low | The mapped checkout's `origin` was not compared with the project map key, and scp-like URLs with absolute and relative paths shared a key. | It is compared before anything is fetched or created, and they have different keys. |
+
 Open:
 
 | Severity | Finding |
 | --- | --- |
-| Medium, partly addressed | A repository's `paseo.json` scripts run on the remote host. This is documented, but there is no opt-in or refusal. |
 | Medium | Leftover cleanup checks agents, not terminals: a terminal you opened in a leftover worktree with no uncommitted file is closed with it. |
 | Medium | If the remote daemon cannot save an archive to disk, it still reports success, and the start's record is removed. |
 | Medium | A leftover agent that you took over, and that the daemon has since closed, can be archived with its worktree, ignored files included. |
@@ -27,7 +33,10 @@ Open:
 | Medium | The cleanup tries each record once for each plugin run, so a host that is not yet connected waits for the next run. |
 | Medium | After a start request that failed, the panel may not say to check every host, although the request may have arrived. |
 | Medium | Restarting or reloading the app forgets a running start without saying so. |
-| Low | The mapped checkout's `origin` is not compared with the project map key, and scp-like URLs with absolute and relative paths share a key. |
+| Low | Archiving runs the `worktree.teardown` of the file then in the worktree, which the agent may have changed. |
+| Low | The mapped checkout can change between its check and the create. |
+| Low | A dry run does not look at the remote checkout. |
+| Low | A remote workspace's Paseo base is a branch that is deleted after the create, so comparing with the base does not work there. |
 | Limit | Anything that can write `.git/config` can make the plugin's `git` calls run commands. |
 | Limit | A secret in an error text that matches none of the redaction patterns is passed on. |
 

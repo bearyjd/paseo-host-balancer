@@ -50,8 +50,8 @@ const DESCRIPTION = [
   "and on a remote host makes a fresh git worktree at your current commit.",
   "It does not start the agent: it returns serverId and workspaceId to pass to Paseo's create_agent.",
   "A remote host can be picked only when your working tree is clean and HEAD is pushed.",
-  "As for any Paseo worktree, the worktree.setup commands and terminals in the repository's paseo.json",
-  "run on that host, outside the agent's permission mode.",
+  "A repository whose paseo.json runs commands for a worktree is refused for a host unless the user",
+  "allowed it there with allowScripts in the project map. Do not change that setting yourself.",
   "Set dryRun to see which host would be picked without preparing anything.",
   "When the agent you started on a remote host is done, call release_host.",
 ].join(" ");

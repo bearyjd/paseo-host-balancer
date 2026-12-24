@@ -10,7 +10,7 @@ Paseo plugins run unsandboxed as the daemon user. Read the code before installin
 
 - Paseo 0.22.1 or a later 0.22 on the host that runs the plugin, with plugins enabled.
 - Paseo 0.22 or later on every remote host. An older daemon, or one that reports no version, is skipped: before 0.22, archiving a workspace stops the agents still running in it.
-- Linux on every host, `git` 2.38 or later on the host that runs the plugin, and Node.js 22.6 or later for development.
+- Linux on every host, `git` 2.38 or later on the host that runs the plugin (2.40 or later to check a repository's `paseo.json`), and Node.js 22.6 or later for development.
 
 ## Install
 
@@ -51,7 +51,13 @@ It does **not** start the agent. It returns `serverId` and `workspaceId`, and th
 
 A remote host is only picked when the working tree has no changes and no untracked files and HEAD is the tip of its pushed branch, checked with `git ls-remote`. The check runs again right before the remote workspace is made. The remote host fetches every branch of `origin` in its mapped checkout, one fetch at a time and pruning deleted branches, then makes a new worktree at that commit on a new `hb-...` branch. The tool never uses the existing checkout as the workspace.
 
-**Repository scripts run on the remote host.** As for any Paseo worktree, creating one runs the `worktree.setup` commands and terminals in the repository's `paseo.json`, and archiving it runs `worktree.teardown`. They run outside any agent's permission mode, and the file is whatever the pushed commit (or, at teardown, the worktree) holds. Only map a repository whose committers you trust with that host.
+Paseo takes a name as a branch or tag before it takes it as a commit ID, and anyone who can push to `origin` picks those names. So the plugin does not give Paseo the commit ID. After the fetch it makes a branch `hb-base-<random>` at the commit in the mapped checkout, checks it, gives Paseo its full ref, and deletes it once the worktree is made, also after a failure or a cancel, and only while it still points at that commit. Paseo keeps the deleted name as the workspace's base, so its compare-with-base, update-from-base and merge-into-base have nothing to work with there unless you set another base.
+
+**Repository scripts are refused unless you allow them.** As for any Paseo worktree, creating one runs the `worktree.setup` commands and `worktree.terminals` in the repository's `paseo.json`, and archiving it runs `worktree.teardown`. They run outside any agent's permission mode. A remote host is therefore skipped when `paseo.json` at the root of the commit sets any of these, unless that host's project map entry has `"allowScripts": true`. A `paseo.json` that cannot be read or parsed, or is not a regular file, counts as running something. So does one that the commit's `.gitattributes` converts on checkout (`working-tree-encoding`, `filter` or `ident`), and any `paseo.json` while the local `.git/info/attributes` is not empty, because that file can hide those attributes. This check needs git 2.40 or later on the daemon's machine; with an older git every `paseo.json` counts as running something, and the reason says to update git. Attributes and filters configured on the remote host itself are not checked. Without `allowScripts` the start is also refused when the commit has no `paseo.json` and the mapped checkout, or the main checkout it is a worktree of, has one (Paseo would copy it into the new worktree), or when the mapped path is below the top of its checkout. `scripts` entries do not run by themselves and are not counted. Which keys run was checked in Paseo 0.22.1 and 0.22.2.
+
+The check covers the commit the worktree is made at. Archiving runs the `worktree.teardown` of the file then in the worktree, which the agent may have changed. Only allow a repository whose committers you trust with that host.
+
+**The mapped checkout must be a clone of the same repository.** Before it fetches or creates anything on the chosen host, the plugin compares the first configured `origin` URL of the mapped checkout with the repository, in the same way as project keys. A user name, password, query or fragment in that URL is removed on the remote host before anything is printed; a URL with an `@` anywhere else is not printed at all and does not match. If they differ, the call fails and nothing falls back to another host. A dry run does not look at the remote checkout, so it can name a host that a real start then refuses.
 
 ## The `release_host` tool
 
@@ -80,9 +86,11 @@ Reading a remote host's load needs one background workspace there, titled `host-
 }
 ```
 
+To let a repository's `paseo.json` commands run on a host, add `"allowScripts": true` to that entry. It is off by default. See [the `pick_host` tool](#the-pick_host-tool).
+
 A host that is not in the map for a repository is not picked. The local host needs no entry; give it one only to say which tools it has.
 
-Project keys are repository URLs in any form (HTTPS, SSH or scp-like). Host keys are the labels of your connected hosts. Settings are read on every call, so no reload is needed.
+Project keys are repository URLs in any form (HTTPS, SSH or scp-like). To git, `ssh://host/path` and `host:/path` name an absolute path, and `host:path` another one. So the first two match each other, and neither matches `host:path` or an HTTPS URL. If your `origin` is an `ssh://` URL, write the key in that form, and clone the mapped checkout with it too. Host keys are the labels of your connected hosts. Settings are read on every call, so no reload is needed.
 
 `values` also takes a `tuning` object. Defaults:
 
@@ -105,7 +113,6 @@ The cost of a host is `load1 / cpus + memoryWeight x memory used share + swapWei
 - Uncommitted work is not copied to a remote host.
 - Files marked `assume-unchanged` or `skip-worktree` are not seen as changes.
 - Anything that can write the repository's `.git/config` can make the plugin's `git` calls run commands as the daemon user, for example through `core.sshCommand`. Paseo's own git calls share much of this.
-- The mapped checkout's `origin` is not compared with the project map key. Point each entry at a clone of that repository.
 - Short, mostly single-threaded jobs may finish later on a remote host with slower cores. Raise `localPreference` if that matters more to you than spreading the work. See [docs/tuning.md](docs/tuning.md).
 
 ### Leftovers
@@ -114,7 +121,7 @@ A plugin reload, an update or a daemon restart during a remote start can leave a
 
 Before it asks a remote host to create a worktree or an agent, the plugin records the start in `<paseo home>/plugin-data/host-balancer/starts/`, one file per start, holding ids and a time only, readable by its owner only. `<paseo home>` is `PASEO_HOME`, or `~/.paseo`. The record is removed when the start completes or its cleanup succeeds. A workspace that `pick_host` has returned is complete and is never treated as left over. A file that cannot be read is renamed to `.corrupt` and ignored.
 
-A later run of the plugin goes through the records it finds. Paseo gives a plugin no access when it starts, so this begins the first time an agent opens a session or takes a turn, or the app panel asks for something. A record is not touched until it is more than seven and a half minutes old, because the old start may still be running. Then the recorded workspace is archived, without force, only if:
+A later run of the plugin goes through the records it finds. Paseo gives a plugin no access when it starts, so this begins the first time an agent opens a session or takes a turn, or the app panel asks for something. A record is not touched until it is nearly eight minutes old, because the old start may still be running. Then the recorded workspace is archived, without force, only if:
 
 - its host is online and its daemon is 0.22 or later;
 - exactly one workspace there carries the record's random mark, in a `hb-...` directory;
@@ -123,7 +130,7 @@ A later run of the plugin goes through the records it finds. Paseo gives a plugi
 
 Otherwise it is left alone, the record is kept, the plugin log says why, and the next run tries again. An idle agent, or one that ended in an error, is left alone too, because Paseo does not tell a plugin whether a subagent or workflow it started is still running. Its workspace stays until the agent is closed or you archive it yourself. A record of which the host has nothing left is removed. The local branch in the mapped checkout stays, as with any archive.
 
-This does not cover everything. A cancelled call's answer reaches nobody: if the cancel arrives after `pick_host` has finished, the workspace counts as handed over. A create that the host finishes after the record was checked is not seen. The probe workspace and agents started on the local host are not recorded. The plugin log records the id of each workspace and agent before creating it, and a line starting `COULD NOT ARCHIVE` or `left alone` for what it could not remove. Check `paseo plugin logs host-balancer` and archive those on that host.
+This does not cover everything. A cancelled call's answer reaches nobody: if the cancel arrives after `pick_host` has finished, the workspace counts as handed over. A create that the host finishes after the record was checked is not seen. A plugin that stops during a create, or a host that cannot be reached afterwards, can leave the `hb-base-...` branch in the mapped checkout. The cleanup does not remove it, and `git branch -D` does. The probe workspace and agents started on the local host are not recorded. The plugin log records the id of each workspace and agent before creating it, and a line starting `COULD NOT ARCHIVE` or `left alone` for what it could not remove. Check `paseo plugin logs host-balancer` and archive those on that host.
 
 ## License
 

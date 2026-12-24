@@ -158,7 +158,8 @@ function fleet(specs: Record<string, HostSpec>, options: Options = {}) {
       },
       terminals: {
         create: async (request: any) => {
-          asked("terminal");
+          // The terminal that deletes the base branch is cleanup, so it may follow a cancel.
+          if (!request.args[1].includes("update-ref --no-deref -d")) asked("terminal");
           terminals.made += 1;
           await at("terminal");
           const script: string = request.args[1];
@@ -168,7 +169,9 @@ function fleet(specs: Record<string, HostSpec>, options: Options = {}) {
             ? broken === "garbled"
               ? ["nonsense"]
               : loadLines(host.spec)
-            : script.includes("rev-parse")
+            : script.includes("HB-ORIGIN")
+              ? [`HB-ORIGIN ${REPO}`, "HB-PREFIX", "HB-SEED no"]
+              : script.includes("rev-parse HEAD")
               ? [HEAD]
               : [];
           const exit = broken === "fetch" && script.includes("git fetch") ? 1 : 0;
@@ -224,6 +227,7 @@ function fleet(specs: Record<string, HostSpec>, options: Options = {}) {
     const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
     if (command === "rev-parse --is-inside-work-tree") return ok("true\n");
     if (command.startsWith("status")) return ok("");
+    if (command.includes("ls-tree")) return ok("");
     if (command === "symbolic-ref -q HEAD") return ok("refs/heads/main\n");
     if (command.startsWith("rev-parse --verify")) return ok(`${HEAD}\n`);
     if (command.endsWith("branch.main.remote")) return ok("origin\0");

@@ -4,7 +4,7 @@
 // Rules for every function here:
 // - The signal is checked right before each workspace, terminal and agent is created (the
 //   worktree is created with its workspace). Something whose creation resolves after a cancel is
-//   archived.
+//   archived. The one terminal made after a cancel is the one that deletes the base branch.
 // - A remote client comes from deps.paseo.hosts.client(serverId) and is disposed in finally.
 //   deps.paseo itself is never disposed.
 // - A create that rejects may still have created something (seen on 0.22.1, see
@@ -39,6 +39,7 @@ import type {
 } from "../shared/types.ts";
 import { errorText, redact } from "../shared/redact.ts";
 import { releaseClient } from "./load.ts";
+import { normalizeRemoteUrl } from "./project-map.ts";
 import { systemClock } from "./system.ts";
 
 type WorkspaceHandle = Awaited<ReturnType<PaseoApi["workspaces"]["create"]>>;
@@ -69,15 +70,15 @@ const CANCEL_GRACE_MS = 10_000;
 export const CLEANUP_TIMEOUT_MS = 30_000;
 /**
  * The longest a start can take from its first record: both creates, each with its cancel grace and
- * lookup, the HEAD check, both archives, and a minute to spare.
+ * lookup, the base branch's removal, the HEAD check, both archives, and a minute to spare.
  */
 export const LONGEST_START_MS =
   2 * (CREATE_TIMEOUT_MS + CANCEL_GRACE_MS + CLEANUP_TIMEOUT_MS) +
-  VERIFY_DEADLINE_MS +
+  2 * VERIFY_DEADLINE_MS +
   2 * CLEANUP_TIMEOUT_MS +
   60_000;
 
-// Fixed scripts: nothing is interpolated. A terminal is a TTY, so both git and ssh are told not
+// Fixed scripts: nothing is interpolated into them (baseBranch() puts hex into its own). A terminal is a TTY, so both git and ssh are told not
 // to prompt. No `exit` or `exec`, which would skip the runner's end marker.
 const FETCH_SCRIPT = [
   'if [ -z "$GIT_SSH_COMMAND$GIT_SSH" ] && ! git config --get core.sshCommand >/dev/null; then',
@@ -88,6 +89,53 @@ const FETCH_SCRIPT = [
   "GIT_TERMINAL_PROMPT=0 git fetch --quiet --prune origin '+refs/heads/*:refs/remotes/origin/*'",
 ].join("\n");
 const VERIFY_SCRIPT = "git rev-parse HEAD";
+// The first URL of origin, as configured: the one git fetches from. It can hold a password or
+// token, so before it is printed its userinfo is cut, only where normalizeRemoteUrl() takes one:
+// inside the authority, or before an scp-like host. Cutting further could turn another server's URL
+// into a match. With an "@" still in it, it has no key and nothing of it is printed. Of a query or
+// fragment only the "?" or "#" is kept, which still fails the key.
+// Paseo copies paseo.json into a new worktree that has none: from the main checkout first when the
+// mapped one is a worktree of Paseo's own, then from the mapped path. Both are looked at.
+const CHECKOUT_SCRIPT = [
+  "url=$(git config --get-all remote.origin.url | head -n 1)",
+  `url=$(printf '%s\\n' "$url" | sed -e 's#^\\([A-Za-z][A-Za-z0-9+.-]*://\\)[^/]*@#\\1#' \\`,
+  `  -e 's#^[^@/:]*@##' -e 's/.*@.*//' -e 's/\\([?#]\\).*/\\1/')`,
+  `printf 'HB-ORIGIN %s\\n' "$url"`,
+  `printf 'HB-PREFIX %s\\n' "$(git rev-parse --show-prefix)"`,
+  'main=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)',
+  "seed=no",
+  'for dir in . "${main%/.git}"; do',
+  '  if [ -e "$dir/paseo.json" ] || [ -L "$dir/paseo.json" ]; then seed=yes; fi',
+  "done",
+  'echo "HB-SEED $seed"',
+].join("\n");
+
+const BASE_PREFIX = "hb-base-";
+
+/**
+ * The branch a worktree is cut from, and the scripts that make and delete it. Paseo takes a name as
+ * a branch, remote-tracking branch or tag before it takes it as a commit, and anyone who can push
+ * to origin chooses those names. So it is given a branch made here, under a name nobody could have
+ * pushed, by its full ref, which Paseo looks up as exactly that. Only hex goes into the scripts.
+ */
+function baseBranch(head: string) {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) throw new Error("HEAD is not a full commit id");
+  const ref = `refs/heads/${BASE_PREFIX}${randomBytes(16).toString("hex")}`;
+  return {
+    ref,
+    // The empty old value: only a new ref is made.
+    create: [
+      `git update-ref --no-deref ${ref} ${head} '' &&`,
+      `[ "$(git for-each-ref --format='%(refname) %(objectname)' ${ref})" = '${ref} ${head}' ]`,
+    ].join("\n"),
+    // Deleted only while it still points where it was put.
+    drop: [
+      `if git show-ref --verify --quiet ${ref}; then`,
+      `  git update-ref --no-deref -d ${ref} ${head}`,
+      "fi",
+    ].join("\n"),
+  };
+}
 
 class Unsettled extends Error {}
 /** A remote command that ran and failed. */
@@ -361,7 +409,55 @@ async function findAgent(
   }
 }
 
-/** Fetch, worktree and HEAD check, on an open client. Throws on failure. */
+/** Throws unless the mapped checkout may be used for repo. The URL itself is never reported. */
+function checkCheckout(lines: string[], { target, repo }: PrepareInput): void {
+  const report = lines.map((line) => line.trim()).filter(Boolean).join("\n");
+  const found = /^HB-ORIGIN(?: (\S+))?\nHB-PREFIX( .+)?\nHB-SEED (yes|no)$/.exec(report);
+  if (!found) throw new Error("the mapped checkout on that host could not be read");
+  const [, origin, prefix, seed] = found;
+  if (normalizeRemoteUrl(origin ?? "") !== repo.repoKey) {
+    throw new Error(`the origin of the mapped checkout on that host is not ${repo.repoKey}`);
+  }
+  if (target.allowScripts) return;
+  const allow = 'set "allowScripts": true in the project map entry of this host';
+  if (prefix !== undefined) {
+    // Paseo would read the paseo.json of that subdirectory, which was not checked.
+    throw new Error(`the mapped path is not the top of its checkout; map the top, or ${allow}`);
+  }
+  if (!repo.paseoJson.present && seed === "yes") {
+    const where = "the mapped checkout, or the main checkout it is a worktree of,";
+    const copied = "Paseo would copy it into the new worktree";
+    throw new Error(`${where} has a paseo.json that HEAD does not, and ${copied}; remove it, or ${allow}`);
+  }
+}
+
+/** Deletes the base branch. Never throws, and ignores a cancel: it is cleanup. */
+async function dropBase(
+  deps: PlaceDeps,
+  api: PaseoApi,
+  probeId: string,
+  { target }: PrepareInput,
+  base: ReturnType<typeof baseBranch>,
+  steps: StepReport[],
+) {
+  const { clock } = deps;
+  const { serverId } = target.host;
+  try {
+    await step(clock, steps, "drop base", async () => {
+      const command = { name: "host-balancer drop base", script: base.drop, cwd: target.path };
+      const { exitCode } = await deps.remote(api, probeId, command, {
+        clock,
+        signal: new AbortController().signal,
+        deadlineAt: clock.now() + VERIFY_DEADLINE_MS,
+      });
+      if (exitCode !== 0) throw new Error(`${command.name} exited with ${exitCode}`);
+    });
+  } catch (error) {
+    deps.log?.(`could not delete ${base.ref} in the mapped checkout on server ${serverId}: ${describe(error)}`);
+  }
+}
+
+/** Checkout check, fetch, base branch, worktree and HEAD check, on an open client. Throws on failure. */
 async function prepareOn(
   deps: PlaceDeps,
   api: PaseoApi,
@@ -385,16 +481,28 @@ async function prepareOn(
     return result.lines;
   }
 
+  // Before anything is fetched or created.
+  const probeId = await step(clock, ledger.steps, "checkout", async () => {
+    signal.throwIfAborted();
+    const id = await bounded(
+      clock,
+      deps.probeWorkspace(api, serverId, target.path, signal),
+      CREATE_TIMEOUT_MS,
+      signal,
+      CANCEL_GRACE_MS,
+    );
+    const lines = await remoteCommand(
+      id,
+      { name: "host-balancer checkout", script: CHECKOUT_SCRIPT, cwd: target.path },
+      VERIFY_DEADLINE_MS,
+    );
+    checkCheckout(lines, input);
+    return id;
+  });
+
   if (input.fetchFirst) {
     await step(clock, ledger.steps, "fetch", async () => {
       signal.throwIfAborted();
-      const probeId = await bounded(
-        clock,
-        deps.probeWorkspace(api, serverId, target.path, signal),
-        CREATE_TIMEOUT_MS,
-        signal,
-        CANCEL_GRACE_MS,
-      );
       const fetch = () =>
         remoteCommand(
           probeId,
@@ -415,41 +523,59 @@ async function prepareOn(
     });
   }
 
-  const workspace = await step(clock, ledger.steps, "worktree", async () => {
-    const id = `wks_${randomBytes(8).toString("hex")}`;
-    const unique = `${WORKTREE_PREFIX}${randomBytes(6).toString("hex")}`;
-    const wanted: CreatedResource = { kind: "workspace", id, serverId };
-    deps.log?.(`creating workspace ${id} (worktree ${unique}) on server ${serverId}`);
-    const handle = await creating(
-      clock,
-      ledger,
-      wanted,
-      signal,
-      () => {
-        keepRecord(deps, ledger, { nonce: unique, serverId, workspaceId: id, at: clock.now() });
-        return api.workspaces.create({
-          workspaceId: id,
-          // From the commit itself: "checkout" of a branch name can give a stale local copy.
-          source: {
-            kind: "worktree",
-            cwd: target.path,
-            action: "branch-off",
-            refName: repo.head,
-            branchName: unique,
-            worktreeSlug: unique,
-          },
-          title: input.title ?? `host-balancer: ${repo.branch}`,
-          metadata: {
-            [NONCE_KEY]: unique,
-            ...(input.preparedFor === undefined ? {} : { [PREPARED_KEY]: input.preparedFor }),
-          },
-        });
-      },
-      () => findWorkspace(api, id, unique),
+  // After the fetch, which brings in what was pushed.
+  const base = baseBranch(repo.head);
+  let workspace: WorkspaceHandle;
+  // A call cancelled by now has made nothing to delete.
+  signal.throwIfAborted();
+  // Around the command that makes it too: a lost answer may still have made it.
+  try {
+    await step(clock, ledger.steps, "base", () =>
+      remoteCommand(
+        probeId,
+        { name: "host-balancer base", script: base.create, cwd: target.path },
+        VERIFY_DEADLINE_MS,
+      ),
     );
-    ledger.created.push({ ...wanted, id: handle.id });
-    return handle;
-  });
+    workspace = await step(clock, ledger.steps, "worktree", async () => {
+      const id = `wks_${randomBytes(8).toString("hex")}`;
+      const unique = `${WORKTREE_PREFIX}${randomBytes(6).toString("hex")}`;
+      const wanted: CreatedResource = { kind: "workspace", id, serverId };
+      deps.log?.(`creating workspace ${id} (worktree ${unique}) on server ${serverId}`);
+      const handle = await creating(
+        clock,
+        ledger,
+        wanted,
+        signal,
+        () => {
+          keepRecord(deps, ledger, { nonce: unique, serverId, workspaceId: id, at: clock.now() });
+          return api.workspaces.create({
+            workspaceId: id,
+            // From a branch made at the commit: see baseBranch().
+            source: {
+              kind: "worktree",
+              cwd: target.path,
+              action: "branch-off",
+              refName: base.ref,
+              branchName: unique,
+              worktreeSlug: unique,
+            },
+            title: input.title ?? `host-balancer: ${repo.branch}`,
+            metadata: {
+              [NONCE_KEY]: unique,
+              ...(input.preparedFor === undefined ? {} : { [PREPARED_KEY]: input.preparedFor }),
+            },
+          });
+        },
+        () => findWorkspace(api, id, unique),
+      );
+      ledger.created.push({ ...wanted, id: handle.id });
+      return handle;
+    });
+  } finally {
+    // Paseo needs it only while it makes the worktree.
+    await dropBase(deps, api, probeId, input, base, ledger.steps);
+  }
 
   await step(clock, ledger.steps, "verify", async () => {
     const lines = await remoteCommand(
@@ -469,9 +595,10 @@ async function prepareOn(
 }
 
 /**
- * The fetch (when fetchFirst), then a new worktree workspace at the pushed commit repo.head, made
- * from the mapped checkout on a branch of its own, then a fixed `git rev-parse HEAD` in it, which
- * must equal repo.head. Never uses the existing checkout as the agent's workspace. Without
+ * A check of the mapped checkout, the fetch (when fetchFirst), then a new worktree workspace at the
+ * pushed commit repo.head, made from the mapped checkout on a branch of its own (cut from a base
+ * branch that lasts only for the create), then a fixed `git rev-parse HEAD` in it, which must equal
+ * repo.head. Never uses the existing checkout as the agent's workspace. Without
  * fetchFirst the create fails when the checkout does not have the commit yet. Starts no agent, so
  * it also serves a tool that only picks a host.
  */
