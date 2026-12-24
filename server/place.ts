@@ -10,6 +10,8 @@
 // - A create that rejects may still have created something (seen on 0.22.1, see
 //   prototype/RESULTS.md). The ids are chosen here before creating, so that cleanup can look for
 //   them.
+// - What a call creates on a remote host is recorded on disk before the request, and the record is
+//   cleared when the call succeeds or its cleanup does. server/recover.ts reads what is left.
 // - On any failure, only what this call created is archived, and whatever could not be is
 //   reported. Never the existing checkout, never the probe workspace. The local branch of a new
 //   worktree stays behind in the mapped checkout.
@@ -32,6 +34,7 @@ import type {
   PrepareResult,
   RemoteCommand,
   RemotePlacementInput,
+  StartRecord,
   StepReport,
 } from "../shared/types.ts";
 import { releaseClient } from "./load.ts";
@@ -49,10 +52,12 @@ interface ArchiveResult {
 
 /** Workspace metadata key naming the agent a worktree was prepared for. */
 export const PREPARED_KEY = "host-balancer.preparedFor";
+/** Workspace metadata key holding the nonce of the start that made a worktree. */
+export const NONCE_KEY = "host-balancer.nonce";
 /** Every worktree and branch made here starts with this. */
-const WORKTREE_PREFIX = "hb-";
+export const WORKTREE_PREFIX = "hb-";
 
-const CONNECT_TIMEOUT_MS = 15_000;
+export const CONNECT_TIMEOUT_MS = 15_000;
 const FETCH_DEADLINE_MS = 60_000;
 /** Before the one retry of a failed fetch: another process may hold the refs. */
 const FETCH_RETRY_MS = 1000;
@@ -60,7 +65,16 @@ const VERIFY_DEADLINE_MS = 15_000;
 const CREATE_TIMEOUT_MS = 120_000;
 /** How long a cancelled call still waits for a create in flight, so it can be archived. */
 const CANCEL_GRACE_MS = 10_000;
-const CLEANUP_TIMEOUT_MS = 30_000;
+export const CLEANUP_TIMEOUT_MS = 30_000;
+/**
+ * The longest a start can take from its first record: both creates, each with its cancel grace and
+ * lookup, the HEAD check, both archives, and a minute to spare.
+ */
+export const LONGEST_START_MS =
+  2 * (CREATE_TIMEOUT_MS + CANCEL_GRACE_MS + CLEANUP_TIMEOUT_MS) +
+  VERIFY_DEADLINE_MS +
+  2 * CLEANUP_TIMEOUT_MS +
+  60_000;
 
 // Fixed scripts: nothing is interpolated. A terminal is a TTY, so both git and ssh are told not
 // to prompt. No `exit` or `exec`, which would skip the runner's end marker.
@@ -82,7 +96,7 @@ class NonZeroExit extends Error {}
  * Waits for work for at most limitMs, or graceMs after a cancel. Past that it rejects with
  * Unsettled; the work itself cannot be stopped.
  */
-async function bounded<T>(
+export async function bounded<T>(
   clock: Clock,
   work: Promise<T>,
   limitMs: number,
@@ -146,7 +160,7 @@ async function inTurn<T>(key: string, signal: AbortSignal, work: () => Promise<T
 }
 
 /** Error text for a report. A git error may repeat a URL with a password or token in it. */
-function describe(error: unknown): string {
+export function describe(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
   return text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/'"]*@/gi, "$1");
 }
@@ -174,12 +188,35 @@ interface Ledger {
   created: CreatedResource[];
   /** Possibly created, but cleanup could not find out. */
   unverified: Unverified[];
+  /** The record on disk of what this call creates on a remote host. */
+  record?: StartRecord;
+  /** A workspace create rejected and none was listed: the host may still be making it. */
+  unlisted?: boolean;
 }
 
 const newLedger = (): Ledger => ({ steps: [], created: [], unverified: [] });
 
+/** Saves the ledger's record. A start goes on without one: the disk must not stop all work. */
+function keepRecord(deps: Pick<PlaceDeps, "records" | "log">, ledger: Ledger, record: StartRecord) {
+  try {
+    deps.records.save(record);
+    ledger.record = record;
+  } catch (error) {
+    deps.log?.(`could not record the start ${record.nonce} on server ${record.serverId}: ${describe(error)}`);
+  }
+}
+
+/**
+ * Clears the record of a start that is complete. Throws when the disk refuses, and the caller
+ * then fails the start: a workspace handed out with its record still there could be archived by
+ * a later run of the plugin.
+ */
+function completeRecord(deps: Pick<PlaceDeps, "records">, ledger: Ledger) {
+  if (ledger.record) deps.records.remove(ledger.record.nonce);
+}
+
 async function fail(
-  deps: Pick<PlaceDeps, "clock" | "log">,
+  deps: Pick<PlaceDeps, "clock" | "log" | "records">,
   api: PaseoApi | null,
   ledger: Ledger,
   error: unknown,
@@ -194,6 +231,13 @@ async function fail(
       ? await archiveCreated(api, ledger.created, clock)
       : { archived: [], failed: [] };
   cleanup.failed.push(...ledger.unverified);
+  if (cleanup.failed.length === 0 && !ledger.unlisted) {
+    try {
+      completeRecord(deps, ledger);
+    } catch (why) {
+      deps.log?.(`could not clear the record of the start ${ledger.record?.nonce}: ${describe(why)}`);
+    }
+  }
   // Logged because a cancelled call's answer reaches nobody.
   for (const { kind, id, serverId, error: why } of cleanup.failed) {
     deps.log?.(`COULD NOT ARCHIVE ${kind} ${id} on server ${serverId}: ${why}`);
@@ -251,21 +295,25 @@ async function onHost<T>(
  * worktree directory name in case the host did not keep the id.
  */
 async function findWorkspace(api: PaseoApi, workspaceId: string, slug: string): Promise<string[]> {
-  const found: string[] = [];
+  const entries = await listWorkspaces(api);
+  return entries
+    .filter((entry) => entry.id === workspaceId || entry.workspaceDirectory?.split("/").pop() === slug)
+    .map((entry) => entry.id);
+}
+
+/** Every workspace on the host `api` talks to, the background ones too. */
+export async function listWorkspaces(api: PaseoApi) {
+  const entries = [];
   let cursor: string | undefined;
   do {
     const page = await api.workspaces.list({
       filter: { includeBackground: true },
       page: { limit: 200, ...(cursor ? { cursor } : {}) },
     });
-    for (const entry of page.entries) {
-      if (entry.id === workspaceId || entry.workspaceDirectory?.split("/").pop() === slug) {
-        found.push(entry.id);
-      }
-    }
+    entries.push(...page.entries);
     cursor = page.pageInfo.nextCursor ?? undefined;
   } while (cursor);
-  return found;
+  return entries;
 }
 
 /** Runs one create. When it rejects, records what it may have left, then rethrows. */
@@ -284,6 +332,8 @@ async function creating<T>(
     try {
       const ids = await bounded(clock, find(), CLEANUP_TIMEOUT_MS);
       ledger.created.push(...ids.map((id) => ({ ...wanted, id })));
+      // Its record stays for a later run. An agent needs none of this: it goes with its workspace.
+      if (ids.length === 0 && wanted.kind === "workspace") ledger.unlisted = true;
       if (ids.length === 0 && error instanceof Unsettled) {
         ledger.unverified.push({ ...wanted, error: "still being created; it may appear later" });
       }
@@ -377,8 +427,9 @@ async function prepareOn(
       ledger,
       wanted,
       signal,
-      () =>
-        api.workspaces.create({
+      () => {
+        keepRecord(deps, ledger, { nonce: unique, serverId, workspaceId: id, at: clock.now() });
+        return api.workspaces.create({
           workspaceId: id,
           // From the commit itself: "checkout" of a branch name can give a stale local copy.
           source: {
@@ -390,8 +441,12 @@ async function prepareOn(
             worktreeSlug: unique,
           },
           title: input.title ?? `host-balancer: ${repo.branch}`,
-          ...(input.preparedFor === undefined ? {} : { metadata: { [PREPARED_KEY]: input.preparedFor } }),
-        }),
+          metadata: {
+            [NONCE_KEY]: unique,
+            ...(input.preparedFor === undefined ? {} : { [PREPARED_KEY]: input.preparedFor }),
+          },
+        });
+      },
       () => findWorkspace(api, id, unique),
     );
     ledger.created.push({ ...wanted, id: handle.id });
@@ -431,6 +486,7 @@ export async function prepareRemote(
   const { serverId } = input.target.host;
   return onHost(deps, serverId, ledger, signal, async (api) => {
     const workspace = await prepareOn(deps, api, input, ledger, signal);
+    completeRecord(deps, ledger);
     return {
       ok: true as const,
       serverId,
@@ -443,7 +499,7 @@ export async function prepareRemote(
 
 /** Creates the agent through create, which is the workspace's or the daemon's. */
 async function startAgent(
-  deps: Pick<PlaceDeps, "clock" | "log">,
+  deps: Pick<PlaceDeps, "clock" | "log" | "records">,
   api: PaseoApi,
   ledger: Ledger,
   serverId: string,
@@ -470,8 +526,10 @@ async function startAgent(
       ledger,
       wanted,
       signal,
-      () =>
-        create({
+      () => {
+        // Only a remote start has a record.
+        if (ledger.record) keepRecord(deps, ledger, { ...ledger.record, agentId });
+        return create({
           agentId,
           config: {
             provider: spec.provider,
@@ -480,7 +538,8 @@ async function startAgent(
           ...(spec.title === undefined ? {} : { title: spec.title }),
           prompt: spec.prompt,
           ...(parent ? { parent } : {}),
-        }),
+        });
+      },
       () => findAgent(api, agentId, inWorkspace),
     );
     ledger.created.push({ ...wanted, id: agent.id });
@@ -510,6 +569,7 @@ export async function placeRemote(
       input.parent,
       (options) => workspace.agents.create(options),
     );
+    completeRecord(deps, ledger);
     return {
       ok: true as const,
       serverId,

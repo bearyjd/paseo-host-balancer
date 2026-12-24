@@ -5,9 +5,10 @@ import { test } from "node:test";
 import { ensureProbeWorkspace, runRemoteCommand } from "../server/load.ts";
 import { createPickHostTool, createReleaseHostTool, type PickDeps, type PickResult } from "../server/pick-host.ts";
 import { createRecentPlacements } from "../server/recent.ts";
+import { createRecovery } from "../server/recover.ts";
 import { systemClock } from "../server/system.ts";
 import { createSettingsSchema } from "../shared/settings.ts";
-import type { PaseoApi } from "../shared/types.ts";
+import type { PaseoApi, StartRecord } from "../shared/types.ts";
 
 const HEAD = "a".repeat(40);
 const REPO = "https://example.com/owner/repo.git";
@@ -60,6 +61,7 @@ function harness(options: Options = {}) {
   const created: { kind: string; late: boolean; source?: any; cwd?: string }[] = [];
   const workspaces = new Map<string, { id: string; title?: string; workspaceDirectory: string; metadata?: object }>();
   const controller = new AbortController();
+  const records = new Map<string, StartRecord>();
   const at = async (point: string) => {
     log.push(point);
     await options.at?.(point);
@@ -164,6 +166,11 @@ function harness(options: Options = {}) {
   const settingsSchema = createSettingsSchema();
   const lines: string[] = [];
   const deps: PickDeps = {
+    records: {
+      save: (record) => void records.set(record.nonce, record),
+      remove: (nonce) => void records.delete(nonce),
+      list: () => [...records.values()],
+    },
     settings: {
       read: async () => {
         await at("settings");
@@ -211,7 +218,7 @@ function harness(options: Options = {}) {
 
   const made = (kind: string) => created.filter((item) => item.kind === kind);
   const worktreesLeft = () => [...workspaces.keys()].filter((id) => !id.startsWith("probe-"));
-  return { call, release, controller, log, lines, clients, created, made, workspaces, worktreesLeft, deps };
+  return { call, release, records, paseo, controller, log, lines, clients, created, made, workspaces, worktreesLeft, deps };
 }
 
 /** A remote host that is clearly cheaper than the local one. */
@@ -606,4 +613,15 @@ test("a terminal that arrives after a cancel is killed before the client is disp
   const killed = h.log.indexOf("kill", fetch);
   assert.ok(killed > fetch, h.log.join());
   assert.ok(h.log.lastIndexOf("dispose srv-remote") > killed, h.log.join());
+});
+
+test("a workspace handed to a caller has no record left, and a later run of the plugin leaves it", async () => {
+  const h = harness(busyLocal);
+  const target = (await h.call()).result.target!;
+  assert.deepEqual([...h.records.values()], []);
+
+  const later = { now: () => Date.now() + 24 * 3_600_000, sleep: systemClock.sleep };
+  await createRecovery({ records: h.deps.records, clock: later }).start(h.paseo);
+  assert.deepEqual(h.worktreesLeft(), [target.workspaceId]);
+  assert.equal(h.log.filter((point) => point === "archive").length, 0);
 });
