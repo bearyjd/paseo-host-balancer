@@ -3,7 +3,7 @@
 import type { settingsRpc } from "@getpaseo/plugin";
 import type { Edit } from "../shared/map-edit.ts";
 import { errorText } from "../shared/redact.ts";
-import type { BalancerSettings } from "../shared/types.ts";
+import { DEFAULT_TUNING, type BalancerSettings, type Tuning } from "../shared/types.ts";
 
 type Contracts = ReturnType<typeof settingsRpc>;
 type Values = Contracts["write"]["input"]["_output"]["values"];
@@ -38,6 +38,12 @@ export async function readShown(api: SettingsApi): Promise<Shown> {
   return read.status === "ready" ? ready(read.revision, read.values) : { status: "invalid", error: read.error };
 }
 
+/** A read fills in every tuning number. Written back, today's defaults would hold for good. */
+function withoutDefaults({ tuning, ...values }: BalancerSettings) {
+  const own = Object.entries(tuning).filter(([name, value]) => value !== DEFAULT_TUNING[name as keyof Tuning]);
+  return { ...values, ...(own.length > 0 ? { tuning: Object.fromEntries(own) } : {}) };
+}
+
 /**
  * Writes one edit of the values shown, at the revision they were shown at, so that a change made
  * elsewhere since is a conflict. Never retries, and writes nothing over invalid settings.
@@ -48,7 +54,7 @@ export async function saveEdit(api: SettingsApi, shown: Shown, edit: (values: Ba
   if (!edited.ok) return { shown, message: `Nothing was saved: ${edited.error}.` };
   let message: string;
   try {
-    const result = await api.write({ revision: shown.revision, values: edited.values as unknown as Values });
+    const result = await api.write({ revision: shown.revision, values: withoutDefaults(edited.values) as unknown as Values });
     if (result.status === "saved") return { shown: ready(result.revision, result.values), message: "" };
     message =
       result.status === "conflict"
