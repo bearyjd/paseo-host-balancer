@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createRecentPlacements } from "../server/recent.ts";
+
+function setup() {
+  let now = 1_000_000;
+  const recent = createRecentPlacements({ now: () => now, sleep: async () => {} });
+  return { recent, advance: (ms: number) => void (now += ms) };
+}
+
+test("placements are counted per host", () => {
+  const { recent } = setup();
+  recent.record("a");
+  recent.record("a");
+  recent.record("b");
+  assert.equal(recent.count("a", 120_000), 2);
+  assert.equal(recent.count("b", 120_000), 1);
+  assert.equal(recent.count("c", 120_000), 0);
+});
+
+test("a placement stops counting when the window has passed", () => {
+  const { recent, advance } = setup();
+  recent.record("a");
+  advance(119_999);
+  assert.equal(recent.count("a", 120_000), 1);
+  advance(1);
+  assert.equal(recent.count("a", 120_000), 0);
+});
+
+test("counting with a short window forgets nothing", () => {
+  const { recent, advance } = setup();
+  recent.record("a");
+  advance(200_000);
+  assert.equal(recent.count("a", 120_000), 0);
+  recent.record("b");
+  assert.equal(recent.count("a", 300_000), 1);
+});
+
+test("release takes back its own placement, once", () => {
+  const { recent } = setup();
+  const release = recent.record("a");
+  recent.record("a");
+  release();
+  release();
+  assert.equal(recent.count("a", 120_000), 1);
+});

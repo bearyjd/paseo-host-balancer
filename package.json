@@ -1,0 +1,24 @@
+{
+  "name": "paseo-host-balancer",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "engines": { "node": ">=22.6" },
+  "files": ["paseo-plugin.json", "index.server.ts", "index.client.tsx", "server/", "client/", "shared/", "README.md", "LICENSE"],
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.client.json",
+    "test": "node --test --experimental-strip-types \"tests/**/*.test.ts\""
+  },
+  "dependencies": { "zod": "4.6.7" },
+  "devDependencies": {
+    "@getpaseo/client": "0.22.1",
+    "@getpaseo/plugin": "0.22.1",
+    "@getpaseo/protocol": "0.22.1",
+    "@types/node": "^22.0.0",
+    "@types/react": "19.2.14",
+    "react": "19.2.3",
+    "react-native": "0.86.3",
+    "typescript": "5.9.3"
+  }
+}

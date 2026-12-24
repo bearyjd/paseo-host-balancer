@@ -1,0 +1,17 @@
+{
+  "name": "host-balancer-m0",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "files": ["paseo-plugin.json", "index.server.ts", "server/"],
+  "scripts": { "typecheck": "tsc --noEmit" },
+  "dependencies": { "zod": "^4.4.3" },
+  "devDependencies": {
+    "@getpaseo/client": "0.22.1",
+    "@getpaseo/plugin": "0.22.1",
+    "@getpaseo/protocol": "0.22.1",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.3"
+  }
+}

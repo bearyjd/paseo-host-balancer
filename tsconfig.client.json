@@ -1,0 +1,6 @@
+{
+  "//": "Apart from the server's check: React Native declares its own globals, which clash with Node's.",
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "jsx": "react-jsx", "types": [] },
+  "include": ["index.client.tsx", "client/**/*.ts", "client/**/*.tsx"]
+}

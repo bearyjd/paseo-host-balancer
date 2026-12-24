@@ -1,0 +1,85 @@
+// What the app panel and the plugin's server half say to each other. Imported by both bundles.
+// No input here carries a path: a workspace is named by id and its directory is asked of the daemon.
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+const id = z.string().min(1).max(200);
+/** Chosen by the panel. The same id never starts a second agent. */
+const requestId = z.string().regex(/^[a-z0-9-]{8,64}$/);
+
+const loadSchema = z.object({
+  cpus: z.number(),
+  load1: z.number(),
+  memTotalMb: z.number(),
+  memAvailableMb: z.number(),
+  swapTotalMb: z.number(),
+  swapFreeMb: z.number(),
+  cpuPressure: z.number().optional(),
+});
+
+export const hostRowSchema = z.object({
+  /** Null for a registered host that has never connected. */
+  serverId: z.string().nullable(),
+  name: z.string(),
+  isLocal: z.boolean(),
+  /** Null when the host was not read or the read failed. */
+  load: loadSchema.nullable(),
+  cost: z.number().nullable(),
+  /** Recent placements counted into the cost. */
+  recent: z.number(),
+  /** Why this host cannot take work from this workspace. Null when it can. */
+  reason: z.string().nullable(),
+});
+export type HostRow = z.infer<typeof hostRowSchema>;
+
+export const overviewRpc = defineRpc({
+  name: "overview",
+  input: z.strictObject({ workspaceId: id }),
+  output: z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      hosts: z.array(hostRowSchema),
+      /** The host a start would use now, and why. Null when no host qualifies. */
+      picked: z.string().nullable(),
+      reason: z.string(),
+    }),
+    z.object({ ok: z.literal(false), error: z.string() }),
+  ]),
+});
+export type Overview = z.infer<typeof overviewRpc.output>;
+
+export const startRpc = defineRpc({
+  name: "start",
+  input: z.strictObject({
+    requestId,
+    workspaceId: id,
+    prompt: z.string().trim().min(1).max(20_000),
+    /** "provider/model", as Paseo takes it. */
+    provider: z.string().trim().regex(/^[^/\s]+\/\S+$/).max(200),
+    /** Left out, the provider's default applies. */
+    modeId: z.string().trim().min(1).max(100).optional(),
+  }),
+  output: z.object({ requestId: z.string() }),
+});
+
+export const startResultSchema = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  /** Set only when an agent was started. */
+  agent: z
+    .object({ serverId: z.string(), workspaceId: z.string(), agentId: z.string(), host: z.string(), isLocal: z.boolean() })
+    .nullable(),
+});
+export type StartResult = z.infer<typeof startResultSchema>;
+
+export const startStatusRpc = defineRpc({
+  name: "start-status",
+  input: z.strictObject({ requestId }),
+  output: z.discriminatedUnion("state", [
+    z.object({ state: z.literal("running") }),
+    z.object({ state: z.literal("done"), result: startResultSchema }),
+    /** The plugin has no such start, for example because it was reloaded since. */
+    z.object({ state: z.literal("unknown") }),
+  ]),
+});
+export type StartStatus = z.infer<typeof startStatusRpc.output>;

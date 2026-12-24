@@ -1,0 +1,6 @@
+{
+  "id": "host-balancer",
+  "name": "Host balancer",
+  "description": "Picks the least loaded connected host that has the repo, and prepares a workspace there for a new agent.",
+  "requirements": { "paseo": ">=0.22.1 <0.23.0" }
+}
