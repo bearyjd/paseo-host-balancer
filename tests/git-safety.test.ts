@@ -170,17 +170,89 @@ test("a detached HEAD is refused, even at the pushed commit", async () => {
   assert.equal(!safety.ok && safety.repoKey, KEY);
 });
 
-test("a stale tracking ref is not evidence: someone else pushed", async () => {
-  const { work, bare, root, head } = fixture();
+/** Someone else pushes a commit to main, on top of what is there. Returns it. */
+function othersPush({ root, bare }: { root: string; bare: string }, ...push: string[]): string {
   const other = join(root, "other");
   git(root, "clone", "-q", bare, other);
-  commit(other, "file.txt", "theirs\n");
-  git(other, "push", "-q");
-  // The local tracking ref still says HEAD is pushed.
+  if (push.length > 0) git(other, "commit", "-q", "--amend", "-m", "rewritten");
+  const theirs = commit(other, "file.txt", "theirs\n");
+  git(other, "push", "-q", ...push);
+  return theirs;
+}
+
+test("a pushed commit is safe after someone else pushed, before and after a fetch", async () => {
+  const f = fixture();
+  const { work, head } = f;
+  const theirs = othersPush(f);
+  const safety = await check(work);
+  assert.equal(safety.ok && safety.repo.head, head);
+  // The check fetched nothing.
   assert.equal(git(work, "rev-parse", "@{u}"), head);
-  assert.deepEqual(codes(await check(work)), ["not-pushed"]);
-  // And the check fetched nothing.
-  assert.equal(git(work, "rev-parse", "@{u}"), head);
+  assert.throws(() => git(work, "cat-file", "-e", theirs));
+
+  git(work, "fetch", "-q");
+  const fetched = await check(work);
+  assert.equal(fetched.ok && fetched.repo.head, head);
+});
+
+test("an unpushed commit is refused after someone else pushed, before and after a fetch", async () => {
+  const f = fixture();
+  commit(f.work, "mine.txt", "mine\n");
+  othersPush(f);
+  assert.deepEqual(codes(await check(f.work)), ["not-pushed"]);
+  git(f.work, "fetch", "-q");
+  assert.deepEqual(codes(await check(f.work)), ["not-pushed"]);
+});
+
+test("a commit that a fetched force push removed is refused, whatever the tracking ref says", async () => {
+  const f = fixture();
+  othersPush(f, "--force");
+  git(f.work, "fetch", "-q", "origin", "main:refs/heads/seen");
+  git(f.work, "update-ref", "refs/remotes/origin/main", f.head);
+  assert.deepEqual(codes(await check(f.work)), ["not-pushed"]);
+});
+
+test("a tip that was never fetched needs a tracking ref of its own that has HEAD", async () => {
+  const f = fixture();
+  othersPush(f);
+  commit(f.work, "mine.txt", "mine\n");
+  // Tracked as the very branch HEAD is on, which always has HEAD.
+  git(f.work, "config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*");
+  assert.equal(git(f.work, "rev-parse", "--symbolic-full-name", "@{u}"), "refs/heads/main");
+  assert.deepEqual(codes(await check(f.work)), ["not-pushed"]);
+
+  git(f.work, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
+  git(f.work, "reset", "-q", "--hard", f.head);
+  assert.equal((await check(f.work)).ok, true);
+  git(f.work, "update-ref", "-d", "refs/remotes/origin/main");
+  assert.deepEqual(codes(await check(f.work)), ["not-pushed"]);
+});
+
+test("a replace ref cannot make an unpushed commit look pushed", async () => {
+  const f = fixture();
+  const theirs = othersPush(f);
+  git(f.work, "fetch", "-q");
+  const mine = commit(f.work, "mine.txt", "mine\n");
+  git(f.work, "replace", "--graft", theirs, mine);
+  git(f.work, "merge-base", "--is-ancestor", mine, theirs);
+  assert.deepEqual(codes(await check(f.work)), ["not-pushed"]);
+});
+
+test("a check of the history that does not finish or fails is a refusal", async () => {
+  const f = fixture();
+  othersPush(f);
+  for (const command of ["cat-file", "merge-base", "for-each-ref"]) {
+    for (const how of ["throws", "exits 128"]) {
+      const run: CommandRunner = async (name, args, options) => {
+        if (!args.includes(command)) return runCommand(name, args, options);
+        if (how === "throws") throw new Error("timed out");
+        return { exitCode: 128, stdout: "", stderr: "" };
+      };
+      // cat-file exits 128 for a commit that is not here, which is what it is.
+      if (command === "cat-file" && how === "exits 128") continue;
+      assert.deepEqual(codes(await check(f.work, run)), ["not-pushed"], `${command} ${how}`);
+    }
+  }
 });
 
 test("a stale tracking ref is not evidence: the branch was deleted on the remote", async () => {

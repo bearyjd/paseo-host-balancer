@@ -26,11 +26,13 @@ const NO_PROMPT = {
 
 /**
  * cwd is the calling agent's directory as the daemon reports it, never tool input. ok only when
- * the tree has no changes and no untracked files, HEAD is on a branch with an upstream, and a
- * fresh `git ls-remote` of that upstream branch reports exactly HEAD. The local tracking ref is
- * not evidence. Every problem found is reported. git runs through deps.run without a shell, with
- * GIT_TERMINAL_PROMPT=0 and a timeout, and must never wait for a password. A failure to check is
- * a problem, not a pass. Remote URLs may carry credentials: they are never logged or returned,
+ * the tree has no changes and no untracked files, HEAD is on a branch with an upstream, and HEAD is
+ * the tip that a fresh `git ls-remote` of that upstream branch reports, or an ancestor of it. When
+ * that tip was never fetched here, HEAD must be on the local tracking ref. That ref can be out of
+ * date, so it does not prove that the remote still has the commit: prepareRemote() asks again on
+ * the other host, after its own fetch. Nothing is fetched here. Every problem found is reported.
+ * git runs through deps.run without a shell, with GIT_TERMINAL_PROMPT=0 and a timeout, and must
+ * never wait for a password. A failure to check is a problem, not a pass. Remote URLs may carry credentials: they are never logged or returned,
  * including inside git's error text; only the repoKey leaves this function. Rejects only on
  * cancel.
  *
@@ -121,6 +123,23 @@ export async function checkGitSafety(
     return { present: true, runs: set.length === 0 ? null : `is converted on checkout (${set.join(", ")} attribute)` };
   }
 
+  /** Whether head was pushed to the upstream branch, whose tip on the remote is another commit. */
+  async function isBehind(ref: string, head: string, tip: string): Promise<boolean> {
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(tip)) return false;
+    // A partial clone would otherwise fetch a commit it does not have (git 2.45 and later).
+    const offline = { GIT_NO_LAZY_FETCH: "1" };
+    const real = "--no-replace-objects";
+    const isAncestor = async (of: string) =>
+      (await git([real, "merge-base", "--is-ancestor", head, of], LOCAL_TIMEOUT_MS, offline))?.exitCode === 0;
+    const known = await git([real, "cat-file", "-e", tip], LOCAL_TIMEOUT_MS, offline);
+    if (known === null) return false;
+    if (known.exitCode === 0) return isAncestor(tip);
+    // A fetch refspec can also track a branch as a local one, even as this same one.
+    const tracking = await git(["for-each-ref", "--format=%(upstream)", ref]);
+    const upstreamRef = tracking?.exitCode === 0 ? tracking.stdout.trim() : "";
+    return upstreamRef.startsWith("refs/remotes/") && isAncestor(upstreamRef);
+  }
+
   const inside = await git(["rev-parse", "--is-inside-work-tree"]);
   if (inside?.exitCode !== 0 || inside.stdout.trim() !== "true") {
     problem("not-a-repository", "the directory is not a git work tree that git can read");
@@ -198,8 +217,8 @@ export async function checkGitSafety(
     .find(([, name]) => name === upstream.merge)?.[0];
   if (tip === undefined) {
     problem("not-pushed", "the upstream branch does not exist on the remote");
-  } else if (head !== null && tip !== head) {
-    problem("not-pushed", "HEAD is not the tip of the upstream branch on the remote");
+  } else if (head !== null && tip !== head && !(await isBehind(ref, head, tip))) {
+    problem("not-pushed", "HEAD is not on the upstream branch on the remote");
   }
 
   if (problems.length > 0 || head === null) return unsafe();

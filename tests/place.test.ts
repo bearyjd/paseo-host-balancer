@@ -1251,6 +1251,7 @@ test("the base branch scripts make a new ref only, and delete it only where they
   const one = git(root, "rev-parse", "HEAD");
   git(root, "commit", "-q", "--allow-empty", "-m", "two");
   const two = git(root, "rev-parse", "HEAD");
+  git(root, "update-ref", "refs/remotes/origin/main", two);
   const { ref, create, drop } = await baseScripts(one);
   const at = () => git(root, "for-each-ref", "--format=%(objectname)", ref);
 
@@ -1267,13 +1268,15 @@ test("the base branch scripts make a new ref only, and delete it only where they
   assert.equal(at(), two);
 
   const missing = await baseScripts("c".repeat(40));
-  assert.notEqual(sh(root, missing.create).exitCode, 0);
+  assert.deepEqual(sh(root, missing.create), { exitCode: 0, lines: ["HB-NOT-ON-ORIGIN"] });
+  assert.equal(git(root, "for-each-ref", missing.ref), "");
 });
 
 test("a base branch that is not there at the commit after all is not used", async (t) => {
   const { root, git, sh } = sandbox(t);
   git(root, "init", "-q", "-b", "main");
   git(root, "commit", "-q", "--allow-empty", "-m", "one");
+  git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
   const { create } = await baseScripts(git(root, "rev-parse", "HEAD"));
   // A git whose update-ref reports success and writes nothing.
   const real = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
@@ -1357,6 +1360,41 @@ test("hostile branches and tags on origin do not change which commit the worktre
   // The fetch did bring the hostile refs, and the commit id alone would have taken one.
   assert.notEqual(git(mapped, "rev-parse", `refs/remotes/origin/${head}`), head);
   assert.notEqual(git(mapped, "rev-parse", `${paseoResolves((...args) => git(mapped, ...args), head)}^{commit}`), head);
+});
+
+test("a commit that is behind origin's branch is prepared, and one force-pushed away is not", async (t) => {
+  const { root, git, sh } = sandbox(t);
+  const origin = join(root, "origin");
+  git(root, "init", "-q", "-b", "main", "origin");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "root");
+  const start = git(origin, "rev-parse", "HEAD");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "the caller's");
+  const head = git(origin, "rev-parse", "HEAD");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "someone else's");
+  const mapped = join(root, "mapped");
+  git(root, "clone", "-q", `file://${origin}`, mapped);
+
+  const prepare = async () => {
+    const h = harness({ verifyLines: [head] });
+    const remote = h.deps.remote;
+    h.deps.remote = async (api, workspaceId, command, options) => {
+      const answer = await remote(api, workspaceId, command, options);
+      return /(fetch|base)$/.test(command.name) ? sh(mapped, command.script) : answer;
+    };
+    const result = await prepareRemote(h.deps, { ...input, repo: { ...input.repo, head } }, signal());
+    assert.equal(git(mapped, "for-each-ref", "refs/heads/hb-base-*"), "");
+    return { h, result };
+  };
+  assert.equal((await prepare()).result.ok, true);
+
+  // The mapped checkout still has the commit, and a tag of origin too, but no branch of origin does.
+  git(origin, "tag", "old", head);
+  git(origin, "reset", "-q", "--hard", start);
+  git(origin, "commit", "-q", "--allow-empty", "-m", "rewritten");
+  const { h, result } = await prepare();
+  assert.match(failed(result).error, /no branch on origin has your commit/);
+  assert.equal(git(mapped, "cat-file", "-t", head), "commit");
+  assert.equal(h.creates.workspace.length, 0);
 });
 
 /** What the checkout script of a start reports from a directory. */

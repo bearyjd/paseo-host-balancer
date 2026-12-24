@@ -273,7 +273,7 @@ export interface PushedRepo {
   repoKey: string;
   /** Branch name on the remote, without refs/heads/. */
   branch: string;
-  /** Full commit id: local HEAD, and the tip a fresh ls-remote reported. */
+  /** Full commit id of the local HEAD, which is on that branch but need not be its tip. */
   head: string;
   /**
    * paseo.json at the root of head. `runs` says why it would run something, else it is null.
