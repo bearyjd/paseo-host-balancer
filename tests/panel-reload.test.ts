@@ -165,3 +165,21 @@ test("the warning after a failed send goes once the start is known to have arriv
     panel.close();
   }
 });
+
+test("a panel opened while the request is in flight warns when it then fails", async () => {
+  let fail = () => {};
+  const held = new Promise<never>((_, reject) => (fail = () => reject(new Error("timed out"))));
+  const before = openPanel("wks_flight", dropped, () => held);
+  await before.pressStart();
+  before.close();
+
+  let asked: () => object = running;
+  const after = openPanel("wks_flight", () => asked());
+  await after.settle();
+  fail();
+  asked = dropped;
+  // The next poll, a second after the last.
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  assert.match(after.shown("hb-send-failed"), /timed out.*every host/);
+  after.close();
+});

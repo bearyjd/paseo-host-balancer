@@ -282,11 +282,8 @@ async function fail(
     try {
       const { record } = ledger;
       // A host that could not save an archive may still report success.
-      if (api && record) {
-        const listed = findWorkspace(api, record.workspaceId, record.nonce);
-        if ((await bounded(clock, listed, CLEANUP_TIMEOUT_MS)).length > 0) {
-          throw new Error("the host still lists its workspace");
-        }
+      if (api && record && (await bounded(clock, stillListed(api, record), CLEANUP_TIMEOUT_MS))) {
+        throw new Error("the host still lists its workspace");
       }
       completeRecord(deps, ledger);
     } catch (why) {
@@ -346,19 +343,28 @@ async function onHost<T>(
 }
 
 /**
- * Looks for the workspace of a start: by the chosen id, or by the random worktree directory name
- * or metadata mark in case the host did not keep the id.
+ * Looks for a workspace a failed create may have left: by the chosen id, or by the random
+ * worktree directory name in case the host did not keep the id. What it returns is archived.
  */
-export async function findWorkspace(api: PaseoApi, workspaceId: string, slug: string): Promise<string[]> {
+async function findWorkspace(api: PaseoApi, workspaceId: string, slug: string): Promise<string[]> {
   const entries = await listWorkspaces(api);
   return entries
-    .filter(
-      (entry) =>
-        entry.id === workspaceId ||
-        entry.workspaceDirectory?.split("/").pop() === slug ||
-        entry.metadata?.[NONCE_KEY] === slug,
-    )
+    .filter((entry) => entry.id === workspaceId || entry.workspaceDirectory?.split("/").pop() === slug)
     .map((entry) => entry.id);
+}
+
+/**
+ * Whether anything on the host could still be the workspace of a record. Wider than
+ * findWorkspace(), because a match only keeps the record.
+ */
+export async function stillListed(api: PaseoApi, { workspaceId, nonce }: StartRecord): Promise<boolean> {
+  const entries = await listWorkspaces(api);
+  return entries.some(
+    (entry) =>
+      entry.id === workspaceId ||
+      entry.workspaceDirectory?.split("/").pop() === nonce ||
+      entry.metadata?.[NONCE_KEY] === nonce,
+  );
 }
 
 /** Every workspace on the host `api` talks to, the background ones too. */

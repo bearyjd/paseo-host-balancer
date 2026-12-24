@@ -119,6 +119,9 @@ export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspac
       } catch (error) {
         if (!alive) return;
         setTrouble(`Cannot ask how the start went: ${errorText(error)}`);
+        // A panel opened again while the request was in flight learns here that it failed.
+        const sendError = failed.get(job.requestId);
+        if (job.sendError === undefined && sendError !== undefined) return setJob({ ...job, sendError });
         timer = setTimeout(poll, POLL_MS * 3);
       }
     };

@@ -131,11 +131,11 @@ A later run of the plugin goes through the records it finds. Paseo gives a plugi
 - the daemon lists no terminal that belongs to it or runs in its directory, and could be asked;
 - the remote daemon does not refuse, for example over a file that is not committed.
 
+If any of these does not hold, it is left alone, the record is kept, the plugin log says why, and the next run tries again. A host that is not connected is also tried again in the same run, six times over about half an hour. A record is removed only when the host, asked for its workspaces once more, no longer lists the workspace; the same holds for the cleanup of a start that failed. The local branch in the mapped checkout stays, as with any archive.
+
 **Archiving such a workspace runs the repository's `worktree.teardown` on that host, with nobody watching**, as any archive does (see [the `pick_host` tool](#the-pick_host-tool)).
 
 A workspace with an agent in it is left alone, also when the agent is closed. A daemon closes agents by itself, after a restart for example, and nothing it tells a plugin shows that nobody has used the agent or its workspace since. So a start that was interrupted after its agent was made stays until you archive the workspace or the agent yourself. Once the agent is archived, a later run archives the workspace. A terminal keeps it too, including one that the repository's `worktree.terminals` opened.
-
-Otherwise it is left alone, the record is kept, the plugin log says why, and the next run tries again. A host that is not connected is also tried again in the same run, six times over about half an hour. A record is removed only when the host, asked for its workspaces once more, no longer lists the workspace; the same holds for the cleanup of a start that failed. The local branch in the mapped checkout stays, as with any archive.
 
 This does not cover everything. A cancelled call's answer reaches nobody: if the cancel arrives after `pick_host` has finished, the workspace counts as handed over. A create that the host finishes after the record was checked is not seen. A plugin that stops during a create, or a host that cannot be reached afterwards, can leave the `hb-base-...` branch in the mapped checkout. The cleanup does not remove it, and `git branch -D` does. The probe workspace and agents started on the local host are not recorded. The plugin log records the id of each workspace and agent before creating it, and a line starting `COULD NOT ARCHIVE` or `left alone` for what it could not remove. Check `paseo plugin logs host-balancer` and archive those on that host.
 

@@ -11,10 +11,10 @@ import {
   CLEANUP_TIMEOUT_MS,
   CONNECT_TIMEOUT_MS,
   describe,
-  findWorkspace,
   listWorkspaces,
   LONGEST_START_MS,
   NONCE_KEY,
+  stillListed,
   WORKTREE_PREFIX,
 } from "./place.ts";
 import { canArchiveSafely } from "./project-map.ts";
@@ -126,8 +126,7 @@ async function sweep(deps: RecoveryDeps, paseo: PaseoApi, records: StartRecord[]
         try {
           const done = await recover(deps, api, record, signal);
           // A host that could not save an archive may still report success, so it is asked again.
-          const listed = findWorkspace(api, record.workspaceId, record.nonce);
-          if ((await bounded(clock, listed, CLEANUP_TIMEOUT_MS, signal)).length > 0) {
+          if (await bounded(clock, stillListed(api, record), CLEANUP_TIMEOUT_MS, signal)) {
             throw new Error("the host still lists it");
           }
           deps.records.remove(record.nonce);

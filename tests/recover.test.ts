@@ -85,6 +85,8 @@ interface Host {
   terminals?: (scope: { workspaceId?: string; cwd?: string }) => object[];
   /** Status of the registered host, for one listing after another. */
   statuses?: string[];
+  /** What the second and later listings show as well. */
+  appears?: ReturnType<typeof workspace>[];
 }
 
 /** A daemon API with one remote host. One entry a page, so that pagination is exercised. */
@@ -95,6 +97,7 @@ function daemon(host: Host = {}) {
     return { entries: all.slice(index, index + 1), pageInfo: { nextCursor: index + 1 < all.length ? `${index + 1}` : null } };
   };
   let listed: ReturnType<typeof workspace>[] | undefined;
+  let listings = 0;
   const workspaces = () => (listed ??= [...(host.workspaces ?? [workspace()])]);
   // No agents.ref: recovery must never archive an agent by itself, which returns no warnings.
   const remote = {
@@ -103,6 +106,8 @@ function daemon(host: Host = {}) {
       list: async (options: any) => {
         host.list?.();
         assert.equal(options.filter.includeBackground, true);
+        const late = options.page.cursor === undefined && listings++ > 0 ? (host.appears ?? []) : [];
+        if (late.length) listed = [...workspaces(), ...late];
         return page(workspaces(), options.page.cursor);
       },
       archive: async (id: string, ...rest: unknown[]) => {
@@ -525,4 +530,17 @@ test("waiting to try one host again does not delay a record on another that come
   recovery.stop();
   await done;
   assert.deepEqual(records.list().map((r) => r.nonce), ["hb-away"]);
+});
+
+test("a record stays when the second listing shows anything that could be its workspace", async () => {
+  const cases = {
+    id: workspace({ workspaceDirectory: "/home/me/project", metadata: {} }),
+    directory: workspace({ id: "wks_other", metadata: {} }),
+    mark: workspace({ id: "wks_other", workspaceDirectory: "/home/me/project" }),
+  };
+  for (const [by, late] of Object.entries(cases)) {
+    const h = await recoverFrom({ workspaces: [], appears: [late] });
+    assert.equal(h.records.list().length, 1, by);
+    assert.match(h.lines.join("\n"), /still lists it/, by);
+  }
 });
