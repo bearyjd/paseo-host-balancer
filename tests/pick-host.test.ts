@@ -10,6 +10,7 @@ import {
   type PickDeps,
   type PickResult,
 } from "../server/pick-host.ts";
+import { INSTRUCTIONS } from "../server/automatic.ts";
 import { createRecentPlacements } from "../server/recent.ts";
 import { createRecovery } from "../server/recover.ts";
 import { systemClock } from "../server/system.ts";
@@ -411,6 +412,29 @@ test("when no host qualifies nothing is started and every reason is given", asyn
   assert.equal(h.made("worktree").length, 0);
 });
 
+test("a remote pick that falls through says whether this host qualifies", async () => {
+  // The words at which the instructions of automatic balancing tell an agent to stop.
+  assert.match(INSTRUCTIONS, /if it says that no host qualifies, or not to start the agent on this host, start nothing/);
+  const failures: Options[] = [{ worktreeHead: "c".repeat(40) }, { later: { status: " M file\0" } }];
+  for (const failure of failures) {
+    const short = await harness({ local: { availableMb: 100 }, ...failure }).call();
+    assert.equal(short.output.isError, true);
+    assert.match(short.text, /100 MB available, under the 2048 MB limit/);
+    assert.match(short.text, /This host does not qualify, so do not start the agent on this host: .*ask\.$/m);
+    assert.doesNotMatch(short.text, /no host qualifies/);
+
+    const busy = await harness({ ...busyLocal, ...failure }).call();
+    assert.equal(busy.output.isError, true);
+    assert.match(busy.text, /This host qualifies as well/);
+    assert.doesNotMatch(busy.text, /do not start/);
+
+    const remotes = ["attic", "tower"].map((label) => ({ serverId: `srv-${label}`, label }));
+    const projects = { [REPO]: { attic: { path: MAPPED }, tower: { path: MAPPED } } };
+    const two = await harness({ local: { availableMb: 100 }, remotes, projects, ...failure }).call();
+    assert.match(two.text, /do not start the agent on this host: .*ask\. "(attic|tower)" qualified as well\./);
+  }
+});
+
 test("a host that never connected is skipped by name", async () => {
   const h = harness({ remotes: [{ serverId: null, label: "gone", status: "connecting" }] });
   const { result, text } = await h.call();
@@ -425,7 +449,7 @@ test("a failed step returns isError with the step report, archives and records n
   assert.equal(output.isError, true);
   assert.equal(result.ok, false);
   assert.equal(result.target, null);
-  assert.match(text, /no fallback to another host/);
+  assert.match(text, /does not try another host by itself/);
   assert.match(text, /connect ok in \d+ ms; checkout ok in \d+ ms; fetch ok in \d+ ms; base ok in \d+ ms; worktree ok in \d+ ms; set base ok in \d+ ms; drop base ok in \d+ ms; verify failed/);
   assert.match(text, /Archived: workspace wks_/);
   assert.deepEqual(h.worktreesLeft(), []);

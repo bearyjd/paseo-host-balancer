@@ -144,7 +144,7 @@ function baseBranch(head: string) {
       // Not the symbolic refs, such as origin/HEAD: one can point at a local branch, and a fetch keeps it.
       `tips=$(${PLAIN_GIT} for-each-ref --format='%(if)%(symref)%(then)%(else)^%(objectname)%(end)' refs/remotes/origin/)`,
       // Prints nothing when a branch of origin has the commit. One walk, however many branches there are.
-      `missing=$(printf '%s\\n' ${head} $tips | ${PLAIN_GIT} rev-list -n 1 --stdin)`,
+      `missing=$(printf '%s\\n' $tips | ${PLAIN_GIT} rev-list -n 1 ${head} --stdin)`,
       "failed=$?",
       // That walk goes by commit dates, and a wrong clock can make it miss a branch. This one is exact, but slow.
       'if [ $failed -eq 0 ] && [ -n "$missing" ]; then',
@@ -449,10 +449,11 @@ async function creating<T>(
   }
 }
 
-async function findAgent(
+/** [agentId] when the host has that agent, and [] only when it answers that it does not. */
+export async function findAgent(
   api: PaseoApi,
   agentId: string,
-  inWorkspace: (workspaceId: string | undefined) => void,
+  inWorkspace: (workspaceId: string | undefined) => void = () => {},
 ): Promise<string[]> {
   try {
     const found = await api.agents.ref(agentId).refresh();

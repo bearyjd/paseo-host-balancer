@@ -46,6 +46,36 @@ Open:
 
 Smaller findings from the review of the 0.2.0 safety changes are listed on [pull request 7](https://github.com/bearyjd/paseo-host-balancer/pull/7).
 
+## Automatic balancing
+
+Checked live on 2026-12-24 with a separate Paseo 0.22.4 daemon on one Linux machine, in a small test repository. Each caller was asked to start one other agent with `create_agent`. The request did not mention `pick_host` or hosts. The table counts the callers that called `pick_host` before an agent was started.
+
+| Version | Claude | Codex |
+| --- | --- | --- |
+| Automatic off | 0 of 4 | 0 of 4 |
+| Instructions, first wording | 4 of 4 | 1 of 4 |
+| Instructions, second wording | 4 of 4 | 3 of 8 |
+| With one refusal as a reminder | 4 of 4 | 6 of 8 |
+| With a stricter reminder | 4 of 4 | 8 of 8 |
+| Reworked after the first review | 4 of 4 | 8 of 8 |
+| Reworked after the second review | 4 of 4 | 8 of 8 |
+| Reworked after the third review | 4 of 4 | 8 of 8 |
+
+In the last row no caller needed the reminder, and in the row above it one Codex caller did. A refused start left no agent in the daemon's list.
+
+The task in the table only reads a file. Other tasks:
+
+| Task | Version | Callers | Result |
+| --- | --- | --- | --- |
+| Change a file, nothing said about pushing | after the third review | 2 Claude, 2 Codex | All started the agent locally without `pick_host`, as told. Each was refused once first, and the second try went through. |
+| Read a file, with a memory limit that no host meets | after the third review | 2 Claude, 2 Codex | All called `pick_host`, started nothing and asked the user. |
+| Commit and push a new branch, pushing allowed | after the second review | 2 Claude, 2 Codex | All called `pick_host` first. |
+| Change a file in a new worktree | after the first review | 3 Claude, 3 Codex | All made a workspace and started the agent there, with no refusal. |
+
+Changed since these runs, and covered by unit tests only: what a failed remote start says about the local host, the matching sentence in the instructions, and one sentence of the reminder.
+
+These are small numbers. No remote host was connected, so every pick chose the local host. Not checked: an automatic start on a remote host, longer tasks, other providers, and how often an agent calls `release_host` afterwards.
+
 ## 0.2.0 checks
 
 | Check | Result |

@@ -1384,6 +1384,8 @@ test("the base branch script refuses a commit that only looks as if origin has i
   writeFileSync(join(root, ".git", "info", "grafts"), `${theirs} ${head}\n`);
   git(root, "merge-base", "--is-ancestor", head, theirs);
   assert.deepEqual(sh(root, create), refused);
+  // The branches of origin do not reach git.
+  assert.deepEqual(sh(root, `printf() { return 1; }\n${create}`), refused);
   // A symbolic ref to a local branch that has it, alone and next to a real branch.
   git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/main");
   assert.deepEqual(sh(root, create), refused);

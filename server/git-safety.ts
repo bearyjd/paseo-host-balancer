@@ -24,31 +24,8 @@ const NO_PROMPT = {
   GCM_INTERACTIVE: "never",
 };
 
-/**
- * cwd is the calling agent's directory as the daemon reports it, never tool input. ok only when
- * the tree has no changes and no untracked files, HEAD is on a branch with an upstream, and HEAD is
- * the tip that a fresh `git ls-remote` of that upstream branch reports, or an ancestor of it. When
- * that tip was never fetched here, HEAD must be on the local tracking ref. That ref can be out of
- * date, so it does not prove that the remote still has the commit: prepareRemote() asks again on
- * the other host, after its own fetch. No branch is fetched here. Every problem found is reported.
- * git runs through deps.run without a shell, with GIT_TERMINAL_PROMPT=0 and a timeout, and must
- * never wait for a password. A failure to check is a problem, not a pass. Remote URLs may carry credentials: they are never logged or returned,
- * including inside git's error text; only the repoKey leaves this function. Rejects only on
- * cancel.
- *
- * repoKey comes from the URL as configured (`git config`), not from `git remote get-url`, which
- * applies insteadOf rewrites. A URL with no key is "unsupported-remote".
- */
-export async function checkGitSafety(
-  deps: Pick<Deps, "run">,
-  cwd: string,
-  signal: AbortSignal,
-): Promise<GitSafety> {
-  const problems: GitProblem[] = [];
-  const problem = (code: GitProblemCode, message: string) => void problems.push({ code, message });
-  let repoKey: string | null = null;
-  const unsafe = (): GitSafety => ({ ok: false, repoKey, problems });
-
+/** git in one directory, for checks: it asks for nothing and runs no program that a repository names. */
+function gitIn(deps: Pick<Deps, "run">, cwd: string, signal: AbortSignal) {
   /** Null when git did not finish: it could not start, timed out or printed too much. */
   async function git(
     args: string[],
@@ -79,6 +56,71 @@ export async function checkGitSafety(
     const result = await git(["config", "-z", "--get-all", key]);
     return result?.exitCode === 0 ? result.stdout.split("\0").slice(0, -1) : [];
   }
+
+  return { git, config };
+}
+
+type Git = ReturnType<typeof gitIn>;
+
+async function currentBranch(git: Git["git"]): Promise<{ ref: string; branch: string | null }> {
+  const symbolic = await git(["symbolic-ref", "-q", "HEAD"]);
+  const ref = symbolic?.exitCode === 0 ? symbolic.stdout.trim() : "";
+  return { ref, branch: ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null };
+}
+
+/** The upstream of a branch, and the repository it is in. */
+async function findUpstream(config: Git["config"], branch: string | null) {
+  // As git does when a key is set more than once: the last remote, but the first merge ref.
+  const remote = branch === null ? undefined : (await config(`branch.${branch}.remote`)).at(-1);
+  const [merge] = branch === null ? [] : await config(`branch.${branch}.merge`);
+  const upstream =
+    remote && remote !== "." && merge?.startsWith("refs/heads/") ? { remote, merge } : null;
+  // Without an upstream, origin still says which repo this is; it never makes a commit safe.
+  // git fetches from the first URL of a remote.
+  const [url] = await config(`remote.${upstream?.remote ?? "origin"}.url`);
+  return { upstream, repoKey: url === undefined ? null : normalizeRemoteUrl(url) };
+}
+
+/** The repository that checkGitSafety() would name for cwd, or null. Asks no remote. */
+export async function findRepoKey(
+  deps: Pick<Deps, "run">,
+  cwd: string,
+  signal: AbortSignal,
+): Promise<string | null> {
+  const { git, config } = gitIn(deps, cwd, signal);
+  // Outside a repository, git still answers from the user's own configuration.
+  const inside = await git(["rev-parse", "--is-inside-work-tree"]);
+  if (inside?.exitCode !== 0 || inside.stdout.trim() !== "true") return null;
+  const { branch } = await currentBranch(git);
+  return (await findUpstream(config, branch)).repoKey;
+}
+
+/**
+ * cwd is the calling agent's directory as the daemon reports it, never tool input. ok only when
+ * the tree has no changes and no untracked files, HEAD is on a branch with an upstream, and HEAD is
+ * the tip that a fresh `git ls-remote` of that upstream branch reports, or an ancestor of it. When
+ * that tip was never fetched here, HEAD must be on the local tracking ref. That ref can be out of
+ * date, so it does not prove that the remote still has the commit: prepareRemote() asks again on
+ * the other host, after its own fetch. No branch is fetched here. Every problem found is reported.
+ * git runs through deps.run without a shell, with GIT_TERMINAL_PROMPT=0 and a timeout, and must
+ * never wait for a password. A failure to check is a problem, not a pass. Remote URLs may carry
+ * credentials: they are never logged or returned, including inside git's error text; only the
+ * repoKey leaves this function. Rejects only on cancel.
+ *
+ * repoKey comes from the URL as configured (`git config`), not from `git remote get-url`, which
+ * applies insteadOf rewrites. A URL with no key is "unsupported-remote".
+ */
+export async function checkGitSafety(
+  deps: Pick<Deps, "run">,
+  cwd: string,
+  signal: AbortSignal,
+): Promise<GitSafety> {
+  const problems: GitProblem[] = [];
+  const problem = (code: GitProblemCode, message: string) => void problems.push({ code, message });
+  let repoKey: string | null = null;
+  const unsafe = (): GitSafety => ({ ok: false, repoKey, problems });
+
+  const { git, config } = gitIn(deps, cwd, signal);
 
   /** From the commit, not the working tree: that is what a remote worktree gets. */
   async function paseoJson(head: string): Promise<PushedRepo["paseoJson"]> {
@@ -168,28 +210,19 @@ export async function checkGitSafety(
     }
   }
 
-  const symbolic = await git(["symbolic-ref", "-q", "HEAD"]);
-  const ref = symbolic?.exitCode === 0 ? symbolic.stdout.trim() : "";
-  const branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null;
+  const { ref, branch } = await currentBranch(git);
   if (branch === null) problem("detached-head", "HEAD is not on a branch");
 
   const revision = await git(["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
   const head = revision?.exitCode === 0 ? revision.stdout.trim() : null;
   if (head === null) problem("not-pushed", "HEAD has no commit");
 
-  // As git does when a key is set more than once: the last remote, but the first merge ref.
-  const remote = branch === null ? undefined : (await config(`branch.${branch}.remote`)).at(-1);
-  const [merge] = branch === null ? [] : await config(`branch.${branch}.merge`);
-  const upstream =
-    remote && remote !== "." && merge?.startsWith("refs/heads/") ? { remote, merge } : null;
+  const { upstream, repoKey: key } = await findUpstream(config, branch);
+  repoKey = key;
   if (branch !== null && !upstream) {
     problem("no-upstream", "the branch has no upstream branch on a remote");
   }
 
-  // Without an upstream, origin still says which repo this is; it never makes the result ok.
-  // git fetches from the first URL of a remote.
-  const [url] = await config(`remote.${upstream?.remote ?? "origin"}.url`);
-  repoKey = url === undefined ? null : normalizeRemoteUrl(url);
   if (!upstream) return unsafe();
   if (repoKey === null) {
     problem("unsupported-remote", "the upstream remote is not a URL with a host");

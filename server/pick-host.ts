@@ -52,6 +52,7 @@ const DESCRIPTION = [
   "A remote host can be picked only when your working tree is clean and HEAD is pushed.",
   "A repository whose paseo.json runs commands for a worktree is refused for a host unless the user",
   "allowed it there with allowScripts in the project map. Do not change that setting yourself.",
+  "Host balancing instructions you were given may list exceptions; those come first.",
   "Set dryRun to see which host would be picked without preparing anything.",
   "When the agent you started on a remote host is done, call release_host.",
 ].join(" ");
@@ -271,6 +272,15 @@ export function failureText(placement: Extract<PrepareResult, { ok: false }>): s
     .join("\n");
 }
 
+/** What holds for the other hosts when the picked remote one fell through. INSTRUCTIONS in automatic.ts names NOT_HERE. */
+const NOT_HERE = "do not start the agent on this host";
+function othersText({ chosen, ranked }: Choice): string {
+  if (ranked.some(({ host }) => host.isLocal)) return "This host qualifies as well.";
+  const others = ranked.filter((scored) => scored !== chosen).map(({ host }) => hostName(host));
+  const also = others.length > 0 ? ` ${others.join(", ")} qualified as well.` : "";
+  return `This host does not qualify, so ${NOT_HERE}: tell the user why, and ask.${also}`;
+}
+
 /** Never throws: every failure is a result with ok false, and nothing falls back to the local host. */
 export async function pickHost(
   deps: PickDeps & Pick<Deps, "paseo">,
@@ -284,6 +294,7 @@ export async function pickHost(
   const { dryRun } = input;
   let chosenAt: number | null = null;
   let release = () => {};
+  let made: Choice | null = null;
 
   const finish = (
     ok: boolean,
@@ -316,6 +327,7 @@ export async function pickHost(
     chosenAt = clock.now();
     const { choice, safety, target } = decision;
     if (!choice.chosen) return finish(false, choice.reason, choice);
+    made = choice;
 
     const { host } = choice.chosen;
     const costs = `Costs, lowest wins: ${describeRanked(choice)}.`;
@@ -356,9 +368,10 @@ export async function pickHost(
     if (!placement.ok) {
       release();
       const message = [
-        `Nothing was started. ${hostName(host)} was picked, and there is no fallback to another host.`,
+        `Nothing was started. ${hostName(host)} was picked, and pick_host does not try another host by itself.`,
         choice.reason,
         failureText(placement),
+        othersText(choice),
       ];
       return finish(false, message.join("\n"), choice, placement);
     }
@@ -380,12 +393,12 @@ export async function pickHost(
   } catch (error) {
     release();
     const why = signal.aborted ? "the call was cancelled" : errorText(error);
-    return finish(false, `Nothing was started: ${why}.`);
+    return finish(false, [`Nothing was started: ${why}.`, ...(made ? [made.reason, othersText(made)] : [])].join("\n"));
   }
 }
 
 /** The tool Paseo attaches to agent sessions. */
-export function createPickHostTool(deps: PickDeps) {
+export function createPickHostTool(deps: PickDeps, onPick: (agentId: string) => void = () => {}) {
   return defineAgentTool({
     name: TOOL_NAME,
     title: "Pick a host for a new agent",
@@ -398,6 +411,7 @@ export function createPickHostTool(deps: PickDeps) {
         return { text: `Nothing was started: invalid input: ${parsed.error.message}`, isError: true };
       }
       const caller = { id: agent.id, cwd: agent.cwd, workspaceId: agent.workspaceId };
+      if (!parsed.data.dryRun) onPick(agent.id);
       const result = await pickHost({ ...deps, paseo }, parsed.data, caller, signal);
       return { text: result.message, structuredContent: result, isError: !result.ok };
     },
