@@ -1,4 +1,50 @@
-# Version 1 results
+# Results
+
+**The live acceptance tests were last run on 0.1.0.** 0.2.0 has not been run on live hosts: what it changed was tested only against fake ones.
+
+## Findings
+
+Fixed in 0.2.0, checked against fake hosts only:
+
+| Severity on 0.1.0 | Finding | Now |
+| --- | --- | --- |
+| Medium | A plugin reload or daemon restart during a remote start could leave a worktree or agent behind, and nothing cleaned them up. | The start is recorded, and a later run archives what is safe to archive. The [README](../README.md#leftovers) says what is left alone. |
+| Low | The `pick_host` answer told every caller that unattended work needs `auto` or `full-access`. | It says work may stop at an approval and that the mode is the user's choice. |
+| Low | A workspace was taken as the probe workspace by its title. | It is recognised by a mark in its metadata. |
+| Low | The panel forgot a start's outcome without saying so. | It says the outcome is no longer known, except after the app itself restarts or reloads. |
+| Low | The panel's overview gave up before a long `probeDeadlineMs`, and listing hosts had no limit of its own. | The overview limit is 90 s, and listing hosts has a limit of 10 s. |
+| Unverified | Error text from a host connection was passed on without redaction. | It is redacted, by pattern only. |
+
+Open:
+
+| Severity | Finding |
+| --- | --- |
+| Medium, partly addressed | A repository's `paseo.json` scripts run on the remote host. This is documented, but there is no opt-in or refusal. |
+| Medium | Leftover cleanup checks agents, not terminals: a terminal you opened in a leftover worktree with no uncommitted file is closed with it. |
+| Medium | If the remote daemon cannot save an archive to disk, it still reports success, and the start's record is removed. |
+| Medium | A leftover agent that you took over, and that the daemon has since closed, can be archived with its worktree, ignored files included. |
+| Medium | An agent about to be resumed after a remote daemon restart can look closed to the cleanup for a short time. |
+| Medium | The cleanup tries each record once for each plugin run, so a host that is not yet connected waits for the next run. |
+| Medium | After a start request that failed, the panel may not say to check every host, although the request may have arrived. |
+| Medium | Restarting or reloading the app forgets a running start without saying so. |
+| Low | The mapped checkout's `origin` is not compared with the project map key, and scp-like URLs with absolute and relative paths share a key. |
+| Limit | Anything that can write `.git/config` can make the plugin's `git` calls run commands. |
+| Limit | A secret in an error text that matches none of the redaction patterns is passed on. |
+
+Smaller findings from the review of the 0.2.0 safety changes are listed on [pull request 7](https://github.com/bearyjd/paseo-host-balancer/pull/7).
+
+## 0.2.0 checks
+
+| Check | Result |
+| --- | --- |
+| Typecheck, server and client | No errors. |
+| `npm test` | 262 pass, 0 fail, 0 skipped. |
+| New fake-host tests | Several remote hosts, a cancel at each step of a start, and a plugin restart in the middle of one. They found no bug. |
+| Proof that those tests can fail | 12 production lines were broken one at a time in a scratch copy, and each made one fail. |
+
+## 0.1.0 live run
+
+The rest of this page is about 0.1.0.
 
 Run on 2026-12-23 against commit `e5c61aa`. Test 6 was run again afterwards at `148d180`, which changes only the `localPreference` default (0.85 to 0.25), one unit test and docs. Paseo 0.22.1 on two Linux hosts: a **local host** with 20 CPUs, busy with other work and with its swap full, and a **remote host** with 8 CPUs, mostly idle. The plugin ran in a throwaway Paseo home on the local host, listening on loopback with the relay off.
 
@@ -97,31 +143,17 @@ Screenshots were taken and kept outside the repository, because they show host n
 
 ## Reviews
 
-An adversarial review and a security review (including a Codex pass) both completed. No critical or high finding is open. Fixed in `e5c61aa`: concurrent fetches into one checkout failing each other (high), a planted bare repository running commands in the plugin's `git` calls (high), deleted branches blocking a fetch, a working tree changing while load was read, old remote daemons stopping agents on archive, late cancellation and terminal cleanup, a duplicate `branch.<name>.remote` value, and missing test cover for cleanup after an unexpected error.
-
-Still open:
-
-| Severity | Finding |
-| --- | --- |
-| Medium, partly addressed | A repository's `paseo.json` scripts run on the remote host. This is documented, but there is no opt-in or refusal. |
-| Medium, partly addressed | A plugin reload or daemon restart during a remote start can leave a worktree or agent behind. Ids are logged; nothing cleans them up. |
-| Low | The `pick_host` answer tells every caller that unattended work needs `auto` for Claude or `full-access` for Codex, including a caller that is itself restricted. Only a sentence asks it not to exceed what the user granted. |
-| Low | The mapped checkout's `origin` is not compared with the project map key, and scp-like URLs with absolute and relative paths share a key. |
-| Low | A workspace is taken as the probe workspace by its title. |
-| Low | The panel forgets a start's outcome after 50 newer starts. |
-| Low | The panel's overview gives up after 25 s, while `probeDeadlineMs` can be set up to 60 s, and listing hosts has no limit of its own. |
-| Limit | Anything that can write `.git/config` can make the plugin's `git` calls run commands. |
-| Unverified | Error text from the host connection is passed on without redaction. It was not checked whether it can ever carry connection secrets. |
+An adversarial review and a security review (including a Codex pass) both completed. No critical or high finding was left open. Fixed in `e5c61aa`: concurrent fetches into one checkout failing each other (high), a planted bare repository running commands in the plugin's `git` calls (high), deleted branches blocking a fetch, a working tree changing while load was read, old remote daemons stopping agents on archive, late cancellation and terminal cleanup, a duplicate `branch.<name>.remote` value, and missing test cover for cleanup after an unexpected error.
 
 ## Not tested
 
-- Hosts that are not Linux, more than one remote host, and a host short of memory (unit tests only).
+- Hosts that are not Linux, more than one remote host, and a host short of memory (fake hosts only).
 - A remote daemon older than 0.22, and a worktree directory the daemon cannot remove (unit tests only).
 - Cancelling a call, or reloading the plugin or restarting a daemon during a start, on live hosts.
 - A real network partition. Unreachable hosts were a closed port and suspended processes.
-- A Codex agent as the remote agent, on this commit.
+- A Codex agent as the remote agent, on the tested commit.
 - The desktop and mobile apps. The panel was driven in the web app in a headless Chromium.
-- On this commit, the panel with an unreachable host or an over-long prompt, and pressing Start in a dirty workspace.
+- On the tested commit, the panel with an unreachable host or an over-long prompt, and pressing Start in a dirty workspace.
 - Spreading with both hosts truly idle. The five local picks are computed.
 
 ## Speed
