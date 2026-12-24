@@ -76,8 +76,10 @@ test("a session in a mapped repository is told to pick a host, in any form of it
 test("no instructions unless the setting is on", async () => {
   for (const values of [{ projects: MAPPED }, { automatic: false, projects: MAPPED }]) {
     const h = harness(values);
-    assert.equal(await ask(h.deps), null);
-    assert.equal(h.calls.length, 0);
+    let lookups = 0;
+    const counting = { agents: { ref: () => (lookups++, { refresh: never }) } };
+    assert.equal(await createAutomatic(h.deps).open(session(), counting as any, new AbortController().signal), null);
+    assert.equal(h.calls.length + lookups, 0);
   }
 });
 
@@ -95,6 +97,7 @@ test("no instructions for a session that cannot use them", async () => {
     session({}, { tools: false }),
     session({}, { appendSystemPrompt: false }),
     session({}, { disabledTools: ["pick_host"] }),
+    session({}, { disabledTools: ["release_host"] }),
   ]) {
     const h = harness();
     assert.equal(await ask(h.deps, opened), null);
@@ -206,7 +209,7 @@ test("only the start of a new agent in its parent's own workspace is refused", a
   const failing = { agents: { ref: () => ({ refresh: async () => Promise.reject(new Error("closed")) }) } };
   assert.equal(await open(child("parent"), failing as any), INSTRUCTIONS, "not known whether it is there");
   const hanging = { agents: { ref: () => ({ refresh: never }) } };
-  assert.equal(await open(child("parent"), hanging as any), null, "no answer");
+  assert.equal(await open(child("parent"), hanging as any), INSTRUCTIONS, "no answer");
 
   // All that took nothing away. A child that cannot follow instructions itself is refused too.
   const plain = { ...child("parent"), capabilities: session({}, { tools: false }).capabilities };

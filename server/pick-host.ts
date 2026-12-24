@@ -52,6 +52,7 @@ const DESCRIPTION = [
   "A remote host can be picked only when your working tree is clean and HEAD is pushed.",
   "A repository whose paseo.json runs commands for a worktree is refused for a host unless the user",
   "allowed it there with allowScripts in the project map. Do not change that setting yourself.",
+  "Host balancing instructions you were given may list exceptions; those come first.",
   "Set dryRun to see which host would be picked without preparing anything.",
   "When the agent you started on a remote host is done, call release_host.",
 ].join(" ");

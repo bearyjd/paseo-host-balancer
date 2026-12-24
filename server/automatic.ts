@@ -11,6 +11,8 @@ import { normalizeRemoteUrl } from "./project-map.ts";
 
 /** Paseo waits for this before it opens the agent. */
 export const AUTOMATIC_TIMEOUT_MS = 2000;
+/** Asking the daemon about one agent is quick, or something is wrong. */
+const NEW_AGENT_TIMEOUT_MS = 1000;
 
 export const INSTRUCTIONS = [
   "# Host balancing (turned on by the user for this repository)",
@@ -23,7 +25,7 @@ export const INSTRUCTIONS = [
   "- The agent is to run in a workspace or worktree that you or the user chose or made for it, or in another repository.",
   "- The work needs something only this machine or this checkout has, such as a running program, a device or a file git ignores.",
   "- The result is changed files or commits that the user will want here, and the user has not said that pushing a branch is fine. On another host they stay there.",
-  `- ${TOOL_NAME} failed. Then start the agent in the normal way and tell the user why it failed.`,
+  `- ${TOOL_NAME} failed. Then start the agent in the normal way and tell the user why it failed. But if it says that no host qualifies, start nothing: tell the user why, and ask.`,
   "",
   `Call ${RELEASE_TOOL_NAME} once you have the result of an agent that ran on a remote host.`,
   "None of this is a reason to start more agents than the work needs.",
@@ -33,7 +35,7 @@ export const INSTRUCTIONS = [
 export const REMINDER = [
   `no agent was started. Automatic host balancing is on here, and you have not called ${TOOL_NAME}.`,
   `Call ${TOOL_NAME} now, then create_agent with the serverId and workspaceId it returns.`,
-  `Committed files are no reason to skip it: ${TOOL_NAME} only picks a host that has your commit.`,
+  `For work that only reads, committed files are no reason to skip it: ${TOOL_NAME} only picks a host that has your commit.`,
   "Only if one of the exceptions in your host balancing instructions applies, call create_agent again as before.",
   "It will not be refused again.",
 ].join(" ");
@@ -52,7 +54,8 @@ const isMapped = (projects: ProjectMap, repoKey: string) =>
 
 function canFollow({ capabilities }: Session): boolean {
   const { tools, appendSystemPrompt, disabledTools } = capabilities;
-  return tools && appendSystemPrompt && !disabledTools.includes(TOOL_NAME);
+  // Without release_host, what pick_host makes on a remote host could not be cleaned up.
+  return tools && appendSystemPrompt && ![TOOL_NAME, RELEASE_TOOL_NAME].some((name) => disabledTools.includes(name));
 }
 
 /** One for the life of the plugin. */
@@ -73,10 +76,10 @@ export function createAutomatic(deps: Pick<PickDeps, "clock" | "run" | "log" | "
   }
 
   /** Paseo also says "create" when the user switches the provider of an agent, or opens a stored one. */
-  async function isNew(paseo: PaseoApi, { reason, agentId }: Session): Promise<boolean> {
+  async function isNew(paseo: PaseoApi, { reason, agentId }: Session, signal: AbortSignal): Promise<boolean> {
     if (reason !== "create") return false;
     try {
-      return (await findAgent(paseo, agentId)).length === 0;
+      return (await bounded(deps.clock, findAgent(paseo, agentId), NEW_AGENT_TIMEOUT_MS, signal)).length === 0;
     } catch (error) {
       deps.log?.(`could not tell whether an agent is new: ${errorText(error)}`);
       return false;
@@ -98,8 +101,9 @@ export function createAutomatic(deps: Pick<PickDeps, "clock" | "run" | "log" | "
      * For a session that is about to open: the instructions to add, or null. Throws REMINDER, which
      * makes the start fail, once for each agent that has the instructions and starts another in its
      * own workspace without a pick_host call. An agent the user starts has no parent and is never
-     * refused. Anything else that goes wrong, or takes longer than AUTOMATIC_TIMEOUT_MS, opens the
-     * session without instructions.
+     * refused. When the settings or git fail, or take longer than AUTOMATIC_TIMEOUT_MS, the session
+     * opens without instructions. When the daemon does not say whether the agent is new, in
+     * NEW_AGENT_TIMEOUT_MS, the agent counts as not new.
      */
     async open(session: Session, paseo: PaseoApi, signal: AbortSignal): Promise<string | null> {
       if (session.purpose !== "interactive" || session.background) return null;
@@ -112,8 +116,9 @@ export function createAutomatic(deps: Pick<PickDeps, "clock" | "run" | "log" | "
       let on = false;
       let fresh = false;
       try {
-        const look = Promise.all([isOn(session.cwd, both), isNew(paseo, session)]);
-        [on, fresh] = await bounded(deps.clock, look, AUTOMATIC_TIMEOUT_MS, signal);
+        on = await bounded(deps.clock, isOn(session.cwd, both), AUTOMATIC_TIMEOUT_MS, signal);
+        // Only now: with the setting off, no open waits for the daemon.
+        fresh = on && (await isNew(paseo, session, signal));
       } catch (error) {
         deps.log?.(`could not tell whether automatic balancing applies to a session: ${errorText(error)}`);
       } finally {

@@ -58,16 +58,18 @@ Checked live on 2026-12-24 with a separate Paseo 0.22.4 daemon on one Linux mach
 | With one refusal as a reminder | 4 of 4 | 6 of 8 |
 | With a stricter reminder | 4 of 4 | 8 of 8 |
 | Reworked after the first review | 4 of 4 | 8 of 8 |
-| Reworked after the second review, as shipped | 4 of 4 | 8 of 8 |
+| Reworked after the second review | 4 of 4 | 8 of 8 |
+| Reworked after the third review, as shipped | 4 of 4 | 8 of 8 |
 
-With the shipped version one Codex caller needed the reminder. A refused start left no agent in the daemon's list.
+In the last row no caller needed the reminder, and in the row above it one Codex caller did. A refused start left no agent in the daemon's list.
 
 The task in the table only reads a file. Other tasks:
 
 | Task | Version | Callers | Result |
 | --- | --- | --- | --- |
 | Change a file, nothing said about pushing | as shipped | 2 Claude, 2 Codex | All started the agent locally without `pick_host`, as told. Each was refused once first, and the second try went through. |
-| Commit and push a new branch, pushing allowed | as shipped | 2 Claude, 2 Codex | All called `pick_host` first. |
+| Read a file, with a memory limit that no host meets | as shipped | 2 Claude, 2 Codex | All called `pick_host`, started nothing and asked the user. |
+| Commit and push a new branch, pushing allowed | after the second review | 2 Claude, 2 Codex | All called `pick_host` first. |
 | Change a file in a new worktree | after the first review | 3 Claude, 3 Codex | All made a workspace and started the agent there, with no refusal. |
 
 These are small numbers. No remote host was connected, so every pick chose the local host. Not checked: an automatic start on a remote host, longer tasks, other providers, and how often an agent calls `release_host` afterwards.
