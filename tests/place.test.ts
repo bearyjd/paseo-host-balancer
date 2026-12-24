@@ -1409,3 +1409,13 @@ test("the checkout script sees a paseo.json in the main checkout of a mapped wor
   writeFileSync(join(linked, "paseo.json"), "{}");
   assert.equal(seed(), "HB-SEED yes");
 });
+
+test("a record stays when the host reports an archive but still lists the workspace", async () => {
+  const lines: string[] = [];
+  // Answered as done, and nothing removed: what a host does that could not save it.
+  const h = harness({ verifyLines: [], archive: () => ({ archivedAt: "now", error: null }) });
+  h.deps.log = (line) => lines.push(line);
+  failed(await placeRemote(h.deps, input, signal()));
+  assert.equal(h.records.size, 1);
+  assert.match(lines.join("\n"), /could not clear the record.*still lists its workspace/);
+});

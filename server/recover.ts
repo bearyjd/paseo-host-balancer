@@ -1,8 +1,8 @@
 // Archiving what an earlier run of the plugin left on remote hosts. Tests: tests/recover.test.ts
 //
 // Archiving the wrong thing is worse than leaving something behind. Only a workspace that carries
-// the record's nonce is archived, with no agent in it that the record does not name or that is not
-// closed, and never by force. In every other case the record is kept and the reason logged.
+// the record's nonce is archived, with no agent in it that is not archived and no live terminal,
+// and never by force. In every other case the record is kept and the reason logged.
 import type { Clock, PaseoApi, StartRecord, StartRecords } from "../shared/types.ts";
 import { releaseClient } from "./load.ts";
 import {
@@ -11,12 +11,16 @@ import {
   CLEANUP_TIMEOUT_MS,
   CONNECT_TIMEOUT_MS,
   describe,
+  findWorkspace,
   listWorkspaces,
   LONGEST_START_MS,
   NONCE_KEY,
   WORKTREE_PREFIX,
 } from "./place.ts";
 import { canArchiveSafely } from "./project-map.ts";
+
+/** The waits between tries of a host that is not connected. After the last, the next run tries. */
+export const RETRY_DELAYS_MS = [30_000, 60_000, 120_000, 240_000, 480_000, 960_000];
 
 interface RecoveryDeps {
   records: StartRecords;
@@ -38,7 +42,9 @@ async function listAgents(api: PaseoApi) {
   return agents;
 }
 
-/** Resolves when the record can be cleared. Throws the reason why it has to stay. */
+/**
+ * Resolves, with what to log, when the record can be cleared. Throws the reason why it has to stay.
+ */
 async function recover(deps: RecoveryDeps, api: PaseoApi, record: StartRecord, signal: AbortSignal) {
   const { clock, log } = deps;
   const { nonce, serverId } = record;
@@ -53,52 +59,62 @@ async function recover(deps: RecoveryDeps, api: PaseoApi, record: StartRecord, s
         entry.id === record.workspaceId || directory(entry) === nonce || entry.metadata?.[NONCE_KEY] === nonce,
     );
     if (resembles) throw new Error("the host does not confirm that it is the workspace recorded");
-    log?.(`nothing is left of the start ${nonce} on server ${serverId}`);
-    return;
+    return `nothing is left of the start ${nonce} on server ${serverId}`;
   }
   const [workspace] = matches;
   if (matches.length > 1 || !workspace) throw new Error("more than one workspace carries its nonce");
 
-  // Archiving a workspace archives the agents in it, so each must be ours and closed.
+  // Archiving a workspace archives the agents in it. The daemon closes agents by itself, and nothing
+  // it reports shows that nobody has used one since, so any agent that is not archived keeps it.
   const agents = await bounded(clock, listAgents(api), CLEANUP_TIMEOUT_MS, signal);
-  for (const agent of agents) {
-    if (agent.workspaceId !== workspace.id || agent.archivedAt) continue;
-    if (agent.id !== record.agentId) throw new Error("an agent that the record does not name is in it");
-    // "idle" and "error" are not enough: a 0.22.1 daemon reports no running Claude subagent or
-    // workflow, and its archive check would stop one. Closing an agent cancels them. A closed agent
-    // may still wait on an agent it started. A daemon that sends no waitingOn sends only the work.
-    const work = agent.backgroundWork;
-    const waitingOn = agent.waitingOn ?? work?.runningCount ?? work?.count ?? 0;
-    if (agent.status !== "closed" || agent.activeTurn || agent.pendingPermissions.length > 0 || waitingOn > 0) {
-      throw new Error(`its agent is not closed (${agent.status}), or is still waiting on something`);
+  const kept = agents.find((agent) => agent.workspaceId === workspace.id && !agent.archivedAt);
+  if (kept) {
+    throw new Error(`an agent is in it (${kept.status}), and the host cannot show that nobody has used it`);
+  }
+
+  // Archiving kills the workspace's terminals and removes the directory another one may be in.
+  const scopes = [{ workspaceId: workspace.id }, { cwd: workspace.workspaceDirectory! }];
+  for (const scope of scopes) {
+    let live: number;
+    try {
+      const listed = await bounded(clock, api.terminals.list(scope), CLEANUP_TIMEOUT_MS, signal);
+      live = listed.entries.length;
+    } catch (error) {
+      throw new Error(`its terminals could not be checked: ${describe(error)}`);
     }
+    if (live > 0) throw new Error("it has a live terminal");
   }
   signal.throwIfAborted();
   const report = await archiveCreated(api, [{ kind: "workspace", id: workspace.id, serverId }], clock);
   const [refused] = report.failed;
   if (refused) throw new Error(refused.error);
-  log?.(`archived workspace ${workspace.id} on server ${serverId}, left by an unfinished start`);
   for (const { path, reason } of report.leftBehind ?? []) {
     log?.(`directory left behind by workspace ${workspace.id} on server ${serverId}: ${path} (${reason})`);
   }
+  return `archived workspace ${workspace.id} on server ${serverId}, left by an unfinished start`;
 }
 
-/** Tries each record once. Never throws. */
+/** Tries each record once. Returns the nonces of those whose host is not connected. Never throws. */
 async function sweep(deps: RecoveryDeps, paseo: PaseoApi, records: StartRecord[], signal: AbortSignal) {
   const { clock, log } = deps;
   const keep = ({ nonce, workspaceId, serverId }: StartRecord, error: unknown) =>
     log?.(`left alone: workspace ${workspaceId} (start ${nonce}) on server ${serverId}: ${describe(error)}`);
+  const unreached = new Set<string>();
   for (const serverId of new Set(records.map((record) => record.serverId))) {
     const here = records.filter((record) => record.serverId === serverId);
     let api: PaseoApi | undefined;
+    // Whether a failure may be only that the host is not connected yet, so that trying again helps.
+    // Nothing after the connect reaches the catch below.
+    let notConnected = true;
     try {
       const { hosts } = await bounded(clock, paseo.hosts.list(), CONNECT_TIMEOUT_MS, signal);
       // Before 0.22, archiving a workspace stops the agents still running in it.
-      const safe = hosts.some(
-        (host) => host.serverId === serverId && host.status === "online" && canArchiveSafely(host.version),
-      );
+      const online = hosts.filter((host) => host.serverId === serverId && host.status === "online");
+      const safe = online.some((host) => canArchiveSafely(host.version));
+      notConnected = online.length === 0;
       if (!safe) throw new Error("the host is not online, or its daemon is not known to be 0.22 or later");
       signal.throwIfAborted();
+      notConnected = true;
       const connecting = paseo.hosts.client(serverId);
       try {
         api = await bounded(clock, connecting, CONNECT_TIMEOUT_MS, signal);
@@ -108,18 +124,26 @@ async function sweep(deps: RecoveryDeps, paseo: PaseoApi, records: StartRecord[]
       }
       for (const record of here) {
         try {
-          await recover(deps, api, record, signal);
+          const done = await recover(deps, api, record, signal);
+          // A host that could not save an archive may still report success, so it is asked again.
+          const listed = findWorkspace(api, record.workspaceId, record.nonce);
+          if ((await bounded(clock, listed, CLEANUP_TIMEOUT_MS, signal)).length > 0) {
+            throw new Error("the host still lists it");
+          }
           deps.records.remove(record.nonce);
+          log?.(done);
         } catch (error) {
           keep(record, error);
         }
       }
     } catch (error) {
       for (const record of here) keep(record, error);
+      if (notConnected) for (const record of here) unreached.add(record.nonce);
     } finally {
       if (api) void releaseClient(api, clock, clock.now() + CLEANUP_TIMEOUT_MS);
     }
   }
+  return unreached;
 }
 
 /**
@@ -127,7 +151,8 @@ async function sweep(deps: RecoveryDeps, paseo: PaseoApi, records: StartRecord[]
  * from the app. A tool call always follows the hook that attached the tool, so start() is called
  * from the hooks and the app's requests, and only the first call does anything.
  * It must be called before that call creates anything: the records on disk at that moment are the
- * ones left over. Each is tried once, when it is old enough that no start can still be making it.
+ * ones left over. Each is tried when it is old enough that no start can still be making it, and
+ * again after each of RETRY_DELAYS_MS while its host is not connected.
  */
 export function createRecovery(deps: RecoveryDeps) {
   const stopped = new AbortController();
@@ -135,18 +160,26 @@ export function createRecovery(deps: RecoveryDeps) {
 
   async function run(paseo: PaseoApi, leftover: Set<string>) {
     const { clock } = deps;
+    const retries = new Map<string, { tried: number; notBefore: number }>();
+    const dueAt = ({ nonce, at }: StartRecord) =>
+      Math.max(at + LONGEST_START_MS, retries.get(nonce)?.notBefore ?? 0);
     while (leftover.size > 0 && !stopped.signal.aborted) {
       // Read again: the run that made a record may have cleared it since.
       const waiting = deps.records.list().filter((record) => leftover.has(record.nonce));
       if (waiting.length === 0) return;
-      const due = waiting.filter((record) => clock.now() - record.at >= LONGEST_START_MS);
+      const due = waiting.filter((record) => clock.now() >= dueAt(record));
       if (due.length === 0) {
-        const next = Math.min(...waiting.map((record) => record.at + LONGEST_START_MS - clock.now()));
+        const next = Math.min(...waiting.map((record) => dueAt(record) - clock.now()));
         await clock.sleep(Math.min(next, LONGEST_START_MS), stopped.signal);
         continue;
       }
-      await sweep(deps, paseo, due, stopped.signal);
-      for (const record of due) leftover.delete(record.nonce);
+      const unreached = await sweep(deps, paseo, due, stopped.signal);
+      for (const { nonce } of due) {
+        const tried = retries.get(nonce)?.tried ?? 0;
+        const delay = unreached.has(nonce) ? RETRY_DELAYS_MS[tried] : undefined;
+        if (delay === undefined) leftover.delete(nonce);
+        else retries.set(nonce, { tried: tried + 1, notBefore: clock.now() + delay });
+      }
     }
   }
 

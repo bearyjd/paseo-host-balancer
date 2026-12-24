@@ -1,15 +1,28 @@
 // The records on disk, and what a later run of the plugin does with the ones left over.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import contribute from "../index.server.ts";
 import { LONGEST_START_MS } from "../server/place.ts";
-import { createRecovery } from "../server/recover.ts";
+import { createRecovery, RETRY_DELAYS_MS } from "../server/recover.ts";
 import { createStartRecords, defaultRecordsDirectory } from "../server/records.ts";
 import { overviewRpc, startRpc } from "../shared/rpc.ts";
 import type { Clock, PaseoApi, StartRecord } from "../shared/types.ts";
+import { controlledClock } from "./clock.ts";
 
 const roots: string[] = [];
 after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
@@ -66,6 +79,12 @@ interface Host {
   connect?: () => Promise<unknown>;
   list?: () => never;
   refuse?: string;
+  /** The archive is answered as done, and the host could not save it. */
+  unsaved?: boolean;
+  /** Live terminals, by what the listing was scoped to. */
+  terminals?: (scope: { workspaceId?: string; cwd?: string }) => object[];
+  /** Status of the registered host, for one listing after another. */
+  statuses?: string[];
 }
 
 /** A daemon API with one remote host. One entry a page, so that pagination is exercised. */
@@ -75,6 +94,8 @@ function daemon(host: Host = {}) {
     const index = Number(cursor ?? 0);
     return { entries: all.slice(index, index + 1), pageInfo: { nextCursor: index + 1 < all.length ? `${index + 1}` : null } };
   };
+  let listed: ReturnType<typeof workspace>[] | undefined;
+  const workspaces = () => (listed ??= [...(host.workspaces ?? [workspace()])]);
   // No agents.ref: recovery must never archive an agent by itself, which returns no warnings.
   const remote = {
     dispose: async () => void log.push("dispose"),
@@ -82,27 +103,32 @@ function daemon(host: Host = {}) {
       list: async (options: any) => {
         host.list?.();
         assert.equal(options.filter.includeBackground, true);
-        return page(host.workspaces ?? [workspace()], options.page.cursor);
+        return page(workspaces(), options.page.cursor);
       },
       archive: async (id: string, ...rest: unknown[]) => {
         assert.deepEqual(rest, [], "an archive is never forced");
         log.push(`archive ${id}`);
-        return host.refuse ? { archivedAt: null, error: host.refuse } : { archivedAt: "now", error: null };
+        if (host.refuse) return { archivedAt: null, error: host.refuse };
+        if (!host.unsaved) listed = workspaces().filter((entry) => entry.id !== id);
+        return { archivedAt: "now", error: null };
       },
     },
     agents: {
       list: async (options: any) => {
         assert.equal(options.includeBackground, true);
-        const all = (host.agents ?? [agent()]).map((entry) => ({ agent: entry }));
+        const all = (host.agents ?? []).map((entry) => ({ agent: entry }));
         return page(all, options.page.cursor);
       },
     },
   };
+  Object.assign(remote, {
+    terminals: { list: async (scope: any) => ({ entries: host.terminals?.(scope) ?? [] }) },
+  });
   const paseo = {
     hosts: {
       list: async () => {
         log.push("hosts");
-        const status = host.status ?? "online";
+        const status = host.statuses?.shift() ?? host.status ?? "online";
         return { hosts: [{ serverId: "srv-1", label: "tower", status, version: host.version ?? "0.22.1" }] };
       },
       client: async () => {
@@ -170,26 +196,18 @@ test("a corrupt file is set aside and does not stop the others being read", () =
   assert.match(lines.at(-1)!, /cannot read the start records/);
 });
 
-test("the workspace a record names is archived, with its closed agent, and the record cleared", async () => {
+test("the workspace a record names is archived and the record cleared, when no agent is left in it", async () => {
   const users = workspace({ id: "wks_user", workspaceDirectory: "/home/me/project", metadata: {} });
   const gone = agent({ id: "agent-gone", archivedAt: "then" });
   const elsewhere = agent({ id: "agent-user", workspaceId: "wks_user", status: "running" });
-  const h = await recoverFrom({ workspaces: [users, workspace()], agents: [elsewhere, gone, agent()] });
+  const h = await recoverFrom({ workspaces: [users, workspace()], agents: [elsewhere, gone] });
   assert.deepEqual(h.archived, ["archive wks_made"]);
   assert.deepEqual(h.records.list(), []);
   assert.match(h.lines.join("\n"), /archived workspace wks_made on server srv-1/);
   assert.ok(h.log.includes("dispose"));
 });
 
-test("a closed agent with only a heartbeat left is archived", async () => {
-  const backgroundWork = { count: 1, runningCount: 0, heartbeatCount: 1 };
-  for (const extra of [{ backgroundWork }, { waitingOn: 0, backgroundWork: { count: 1 } }]) {
-    const h = await recoverFrom({ agents: [agent(extra)] });
-    assert.deepEqual(h.archived, ["archive wks_made"]);
-  }
-});
-
-test("anything not confirmed, or not closed, is left alone, kept and logged", async () => {
+test("anything not confirmed, or possibly in use, is left alone, kept and logged", async () => {
   const cases: [string, Host, RegExp][] = [
     ["same id, no nonce", { workspaces: [workspace({ metadata: {} })] }, /does not confirm/],
     ["another nonce", { workspaces: [workspace({ metadata: { "host-balancer.nonce": "hb-x" } })] }, /does not confirm/],
@@ -202,22 +220,15 @@ test("anything not confirmed, or not closed, is left alone, kept and logged", as
       /does not confirm/,
     ],
     ["two matches", { workspaces: [workspace(), workspace({ id: "wks_copy" })] }, /more than one workspace/],
-    ["another agent", { agents: [agent(), agent({ id: "agent-user" })] }, /record does not name/],
-    ["running", { agents: [agent({ status: "running" })] }, /not closed \(running\)/],
-    ["idle", { agents: [agent({ status: "idle" })] }, /not closed \(idle\)/],
-    ["error", { agents: [agent({ status: "error" })] }, /not closed \(error\)/],
-    // What 0.22.1 sends while a Claude subagent or workflow still runs: neither is counted anywhere.
-    [
-      "unreported subagent",
-      { agents: [agent({ status: "idle", waitingOn: 0, backgroundWork: { count: 0 } })] },
-      /not closed \(idle\)/,
-    ],
-    ["starting", { agents: [agent({ status: "initializing" })] }, /not closed/],
-    ["in a turn", { agents: [agent({ activeTurn: {} })] }, /not closed/],
-    ["asking", { agents: [agent({ pendingPermissions: [{}] })] }, /not closed/],
-    ["waiting", { agents: [agent({ waitingOn: 1 })] }, /still waiting/],
-    ["background work", { agents: [agent({ backgroundWork: { count: 1, runningCount: 1 } })] }, /not closed/],
-    ["unsplit background work", { agents: [agent({ backgroundWork: { count: 1 } })] }, /not closed/],
+    // The daemon closes agents by itself, so a closed one may have been used since the start.
+    ...["closed", "running", "idle", "error", "initializing"].map(
+      (status): [string, Host, RegExp] => [status, { agents: [agent({ status })] }, /cannot show that nobody has used/],
+    ),
+    ["another agent", { agents: [agent({ id: "agent-user" })] }, /cannot show that nobody has used/],
+    ["terminal", { terminals: (scope) => (scope.workspaceId === "wks_made" ? [{}] : []) }, /live terminal/],
+    ["terminal in its directory", { terminals: (scope) => (scope.cwd === `/trees/${NONCE}` ? [{}] : []) }, /live terminal/],
+    ["terminals unchecked", { terminals: () => assert.fail("no terminal worker") }, /terminals could not be checked/],
+    ["archive not saved", { unsaved: true }, /still lists it/],
     ["refused", { refuse: "1 file is not committed" }, /1 file is not committed/],
     ["old daemon", { version: "0.21.5" }, /0\.22 or later/],
     ["offline", { status: "offline" }, /not online/],
@@ -228,16 +239,18 @@ test("anything not confirmed, or not closed, is left alone, kept and logged", as
   for (const [name, host, why] of cases) {
     const left = record();
     const h = await recoverFrom(host, left);
-    assert.deepEqual(h.archived, name === "refused" ? ["archive wks_made"] : [], name);
+    const asked = name === "refused" || name === "archive not saved";
+    assert.deepEqual(h.archived, asked ? ["archive wks_made"] : [], name);
     assert.deepEqual(h.records.list(), [left], name);
     assert.match(h.lines.join("\n"), /left alone: workspace wks_made/, name);
     assert.match(h.lines.join("\n"), why, name);
+    assert.doesNotMatch(h.lines.join("\n"), /: archived workspace|^archived workspace/m, name);
   }
 });
 
 test("a pick_host workspace with an agent in it is left alone", async () => {
   const { agentId: _, ...picked } = record();
-  const h = await recoverFrom({}, picked);
+  const h = await recoverFrom({ agents: [agent()] }, picked);
   assert.deepEqual(h.archived, []);
   assert.equal(h.records.list().length, 1);
 });
@@ -356,7 +369,9 @@ test("a stopping plugin asks no more of a host, and a client that arrives late i
 
   const late = await recoverFrom({ connect: () => clock.sleep(60_000) });
   await clock.sleep(90_000);
-  assert.deepEqual(late.log, ["hosts", "connect", "dispose"]);
+  const times = (point: string) => late.log.filter((entry) => entry === point).length;
+  assert.equal(times("connect"), RETRY_DELAYS_MS.length + 1);
+  assert.equal(times("dispose"), times("connect"));
 });
 
 test("unloading the plugin ends the wait for a young record", async () => {
@@ -387,4 +402,127 @@ test("unloading the plugin ends the wait for a young record", async () => {
     if (before === undefined) delete process.env.PASEO_HOME;
     else process.env.PASEO_HOME = before;
   }
+});
+
+/** Lets everything that does not wait for the clock happen. */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("a record is touched at the age of the longest start, and not a moment before", async () => {
+  const clock = controlledClock({ held: true });
+  const records = createStartRecords(scratch());
+  records.save(record({ at: clock.now() }));
+  const h = daemon();
+  const done = createRecovery({ records, clock }).start(h.paseo);
+  await settle();
+  clock.advance(LONGEST_START_MS - 1);
+  await settle();
+  assert.equal(h.log.length, 0);
+  clock.advance(1);
+  await done;
+  assert.ok(h.log.includes("archive wks_made"));
+});
+
+test("the longest start is longer than everything a start can wait for once it is recorded", () => {
+  // Both creates, each with its cancel grace and lookup; three checks of 15 s; three calls of 30 s.
+  assert.ok(LONGEST_START_MS > 2 * (120_000 + 10_000 + 30_000) + 3 * 15_000 + 3 * 30_000);
+});
+
+test("a record is read again after the wait for its age", async () => {
+  for (const change of ["cleared", "replaced"]) {
+    const clock = controlledClock({ held: true });
+    const records = createStartRecords(scratch());
+    records.save(record({ at: clock.now() }));
+    const h = daemon();
+    const done = createRecovery({ records, clock }).start(h.paseo);
+    await settle();
+    // The old run, while this one sleeps.
+    if (change === "cleared") records.remove(NONCE);
+    else records.save(record({ at: clock.now(), serverId: "srv-elsewhere" }));
+    clock.held = false;
+    clock.advance(LONGEST_START_MS);
+    await done;
+    assert.ok(!h.log.includes("archive wks_made"), change);
+  }
+});
+
+test("saving a record again replaces the file, so a reader never sees half of one", () => {
+  const directory = scratch();
+  const records = createStartRecords(directory);
+  records.save(record({ at: 1 }));
+  const open = openSync(join(directory, `${NONCE}.json`), "r");
+  try {
+    records.save(record({ at: 2 }));
+    assert.equal(JSON.parse(readFileSync(open, "utf8")).at, 1);
+    assert.equal(records.list()[0]!.at, 2);
+  } finally {
+    closeSync(open);
+  }
+});
+
+test("a record that cannot be read for now is not set aside", () => {
+  const directory = scratch();
+  const lines: string[] = [];
+  const records = createStartRecords(directory, (line) => lines.push(line));
+  const file = join(directory, `${NONCE}.json`);
+  // A directory stands for any read that fails while the file may be fine.
+  mkdirSync(file);
+  assert.deepEqual(records.list(), []);
+  assert.deepEqual(readdirSync(directory), [`${NONCE}.json`]);
+  assert.match(lines.join("\n"), /cannot read the start record/);
+  rmdirSync(file);
+  records.save(record());
+  assert.equal(records.list().length, 1);
+});
+
+test("a host that is not connected yet is tried again in the same run", async () => {
+  const h = await recoverFrom({ statuses: ["connecting", "offline"] });
+  assert.deepEqual(h.log.filter((point) => point === "hosts").length, 3);
+  assert.deepEqual(h.archived, ["archive wks_made"]);
+  assert.deepEqual(h.records.list(), []);
+});
+
+test("the tries are bounded, and only a host that is not connected gets them", async () => {
+  const tries = async (host: Host) => (await recoverFrom(host)).log.filter((point) => point === "hosts").length;
+  assert.equal(await tries({ status: "offline" }), RETRY_DELAYS_MS.length + 1);
+  assert.equal(await tries({ connect: () => Promise.reject(new Error("no route")) }), RETRY_DELAYS_MS.length + 1);
+  assert.equal(await tries({ version: "0.21.5" }), 1);
+  assert.equal(await tries({ refuse: "1 file is not committed" }), 1);
+});
+
+test("each try of a host that is not connected waits longer than the one before", async () => {
+  const clock = controlledClock({ held: true });
+  const records = createStartRecords(scratch());
+  records.save(record({ at: clock.now() - LONGEST_START_MS }));
+  const h = daemon({ status: "offline" });
+  const recovery = createRecovery({ records, clock });
+  const done = recovery.start(h.paseo);
+  await settle();
+  for (const [index, delay] of RETRY_DELAYS_MS.entries()) {
+    assert.ok(index === 0 || delay > RETRY_DELAYS_MS[index - 1]!);
+    clock.advance(delay - 1);
+    await settle();
+    assert.equal(h.log.length, index + 1, `before try ${index + 2}`);
+    clock.advance(1);
+    await settle();
+    assert.equal(h.log.length, index + 2, `try ${index + 2}`);
+  }
+  await done;
+});
+
+test("waiting to try one host again does not delay a record on another that comes of age", async () => {
+  const clock = controlledClock({ held: true });
+  const records = createStartRecords(scratch());
+  records.save(record({ nonce: "hb-away", serverId: "srv-away", at: clock.now() - LONGEST_START_MS }));
+  records.save(record({ at: clock.now() - LONGEST_START_MS + 1000 }));
+  const h = daemon();
+  const recovery = createRecovery({ records, clock });
+  const done = recovery.start(h.paseo);
+  await settle();
+  clock.advance(1000);
+  await settle();
+  await settle();
+  assert.ok(h.log.includes("archive wks_made"));
+  recovery.stop();
+  await done;
+  assert.deepEqual(records.list().map((r) => r.nonce), ["hb-away"]);
 });

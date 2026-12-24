@@ -12,9 +12,9 @@ import { LONGEST_START_MS } from "../server/place.ts";
 import { createRecentPlacements } from "../server/recent.ts";
 import { createStartRecords } from "../server/records.ts";
 import { createRecovery } from "../server/recover.ts";
-import { systemClock } from "../server/system.ts";
 import { createSettingsSchema } from "../shared/settings.ts";
 import type { PaseoApi } from "../shared/types.ts";
+import { controlledClock } from "./clock.ts";
 
 const HEAD = "a".repeat(40);
 const REPO = "https://example.com/owner/repo.git";
@@ -77,6 +77,7 @@ function fleet(specs: Record<string, HostSpec>, options: Options = {}) {
   const terminals = { made: 0, killed: 0 };
   const clients = { opened: 0, disposed: 0 };
   const controller = new AbortController();
+  const clock = controlledClock();
   /** While true every call to a host fails, as when the plugin's connections close. */
   const state = { down: false };
   const hosts = new Map(
@@ -157,6 +158,11 @@ function fleet(specs: Record<string, HostSpec>, options: Options = {}) {
         },
       },
       terminals: {
+        // The plugin's own have exited by the time of a later run, whether or not a kill arrived.
+        list: async () => {
+          await at("list terminals");
+          return { entries: [] };
+        },
         create: async (request: any) => {
           // The terminal that deletes the base branch is cleanup, so it may follow a cancel.
           if (!request.args[1].includes("update-ref --no-deref -d")) asked("terminal");
@@ -247,8 +253,8 @@ function fleet(specs: Record<string, HostSpec>, options: Options = {}) {
   const deps: PickDeps = {
     records,
     settings: { read: async () => ({ status: "ready", revision: "r", values }) },
-    recent: createRecentPlacements(systemClock),
-    clock: systemClock,
+    recent: createRecentPlacements(clock),
+    clock,
     run: async (command, args) =>
       command === "git"
         ? git([...args])
@@ -281,7 +287,7 @@ function fleet(specs: Record<string, HostSpec>, options: Options = {}) {
   /** A later run of the plugin, reading the same records, late enough for every start to be over. */
   const restart = () => {
     state.down = false;
-    const clock = { now: () => Date.now() + LONGEST_START_MS, sleep: systemClock.sleep };
+    clock.advance(LONGEST_START_MS);
     return createRecovery({ records: createStartRecords(directory), clock }).start(paseo);
   };
 
@@ -294,7 +300,7 @@ function fleet(specs: Record<string, HostSpec>, options: Options = {}) {
     );
   const recent = () => ["srv-local", ...hosts.keys()].map((id) => deps.recent.count(id, 60_000));
 
-  return { start, restart, paseo, state, log, late, terminals, clients, controller, records, host, worktrees, liveAgents, recent };
+  return { start, restart, clock, paseo, state, log, late, terminals, clients, controller, records, host, worktrees, liveAgents, recent };
 }
 
 const busy: Options = { local: { load1: 24 } };
@@ -445,12 +451,13 @@ test("after a restart in the middle of a start, the next run archives what was m
       const [agent] = h.liveAgents();
       if (agent) {
         withAgent += 1;
-        for (const status of ["running", "idle"]) {
+        for (const status of ["running", "idle", "closed"]) {
           agent.status = status;
           await h.restart();
           assert.deepEqual([made(), agent.archivedAt, h.records.list().length], [1, undefined, 1], where);
         }
-        agent.status = "closed";
+        // The user says they are done with it.
+        agent.archivedAt = "now";
         await h.restart();
       }
       assert.deepEqual([made(), h.liveAgents(), h.records.list()], [0, [], []], where);
@@ -464,24 +471,17 @@ test("a start the old run completes while the next run waits for it to age is le
   let answer = () => {};
   const held = new Promise<void>((resolve) => (answer = resolve));
   const h = fleet(three(), { ...busy, at: (point) => (point === "worktree" ? held : undefined) });
+  // Held: the start in flight has deadlines of its own, which must not pass.
+  h.clock.held = true;
   const starting = h.start("tool");
   await until(() => h.log.includes("worktree"));
 
-  let age = 0;
-  let grow: (() => void) | undefined;
-  const clock = {
-    now: () => Date.now() + age,
-    // Only the wait for the record's age is longer than a minute.
-    sleep: (ms: number, signal?: AbortSignal) =>
-      ms > 60_000 ? new Promise<void>((resolve) => (grow = resolve)) : systemClock.sleep(ms, signal),
-  };
-  const recovering = createRecovery({ records: h.records, clock }).start(h.paseo);
+  const recovering = createRecovery({ records: h.records, clock: h.clock }).start(h.paseo);
   try {
-    await until(() => grow !== undefined);
+    await wait(10);
     answer();
     assert.equal((await starting).ok, true);
-    age = LONGEST_START_MS;
-    grow!();
+    h.clock.advance(LONGEST_START_MS);
     await recovering;
   } finally {
     // Also after a failure, or the start in flight would keep the run alive.

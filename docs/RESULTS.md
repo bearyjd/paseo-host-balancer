@@ -21,21 +21,21 @@ Fixed after 0.2.0, checked against fake hosts and temporary repositories only:
 | --- | --- | --- |
 | Medium | A repository's `paseo.json` scripts ran on the remote host, with no opt-in or refusal. | Refused unless the host's project map entry has `allowScripts`. The worktree is cut from a branch the plugin makes at the checked commit, so no branch or tag on `origin` can take its place. |
 | Low | The mapped checkout's `origin` was not compared with the project map key, and scp-like URLs with absolute and relative paths shared a key. | It is compared before anything is fetched or created, and they have different keys. |
+| Medium | Leftover cleanup checked agents, not terminals. | A workspace with a terminal, or whose terminals cannot be listed, is left alone. |
+| Medium | If the remote daemon could not save an archive, it still reported success, and the start's record was removed. | The record is removed only when the workspace is no longer listed. |
+| Medium | A leftover agent that you took over, or one about to be resumed, could look closed and be archived with its worktree. | A workspace with an agent that is not archived is left alone, so these starts are no longer cleaned up by themselves. |
+| Medium | The cleanup tried each record once for each plugin run, so a host not yet connected waited for the next run. | It is tried again in the same run, six times over about half an hour. |
+| Medium | After a start request that failed, the panel could leave out that every host should be checked. | It says so for as long as it is not known whether the request arrived. |
 
 Open:
 
 | Severity | Finding |
 | --- | --- |
-| Medium | Leftover cleanup checks agents, not terminals: a terminal you opened in a leftover worktree with no uncommitted file is closed with it. |
-| Medium | If the remote daemon cannot save an archive to disk, it still reports success, and the start's record is removed. |
-| Medium | A leftover agent that you took over, and that the daemon has since closed, can be archived with its worktree, ignored files included. |
-| Medium | An agent about to be resumed after a remote daemon restart can look closed to the cleanup for a short time. |
-| Medium | The cleanup tries each record once for each plugin run, so a host that is not yet connected waits for the next run. |
-| Medium | After a start request that failed, the panel may not say to check every host, although the request may have arrived. |
 | Medium | Restarting or reloading the app forgets a running start without saying so. |
 | Low | Archiving runs the `worktree.teardown` of the file then in the worktree, which the agent may have changed. |
 | Low | The mapped checkout can change between its check and the create. |
 | Low | A dry run does not look at the remote checkout. |
+| Low | A leftover workspace whose agent you archived is archived by a later run, files that git ignores included, even if you worked there before. |
 | Limit | Anything that can write `.git/config` can make the plugin's `git` calls run commands. |
 | Limit | A secret in an error text that matches none of the redaction patterns is passed on. |
 

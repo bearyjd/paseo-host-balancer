@@ -50,13 +50,21 @@ export function createStartRecords(directory: string, log?: (line: string) => vo
       const records: StartRecord[] = [];
       for (const name of names.filter((name) => name.endsWith(".json"))) {
         const file = join(directory, name);
+        let text: string;
         try {
-          const record = recordSchema.parse(JSON.parse(readFileSync(file, "utf8")));
+          text = readFileSync(file, "utf8");
+        } catch (error) {
+          // The record may be fine, so it stays for a later read. ENOENT: another process cleared it.
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+            log?.(`cannot read the start record ${name}: ${error}`);
+          }
+          continue;
+        }
+        try {
+          const record = recordSchema.parse(JSON.parse(text));
           if (file !== fileOf(record.nonce)) throw new Error("the record is in another record's file");
           records.push(record);
-        } catch (error) {
-          // Cleared by another process between the listing and the read.
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        } catch {
           try {
             renameSync(file, `${file}.corrupt`);
             log?.(`set aside a start record that cannot be read: ${name}.corrupt`);

@@ -35,6 +35,8 @@ Type the task, a `provider/model` and optionally a mode, then press **Start on b
 
 The load is read when the panel opens and when you press **Refresh**. A read that takes longer than one request may is asked for again until it is done, and gives up after 90 s. Listing the connected hosts has its own limit of 10 s, in the panel and in both tools.
 
+If the request to start fails, the panel says to check the agents on every host for as long as it is not known whether the request arrived.
+
 The plugin keeps the outcome of the last 50 finished starts. For an older one, or one that was still running when the plugin reloaded, the panel says that the outcome is no longer known, and says it again when reopened until you press the button again. Restarting or reloading the app itself forgets a running start without saying so.
 
 ## The `pick_host` tool
@@ -119,16 +121,21 @@ The cost of a host is `load1 / cpus + memoryWeight x memory used share + swapWei
 
 A plugin reload, an update or a daemon restart during a remote start can leave a worktree or a running agent on the remote host, because the plugin's connections close before it can clean up.
 
-Before it asks a remote host to create a worktree or an agent, the plugin records the start in `<paseo home>/plugin-data/host-balancer/starts/`, one file per start, holding ids and a time only, readable by its owner only. `<paseo home>` is `PASEO_HOME`, or `~/.paseo`. The record is removed when the start completes or its cleanup succeeds. A workspace that `pick_host` has returned is complete and is never treated as left over. A file that cannot be read is renamed to `.corrupt` and ignored.
+Before it asks a remote host to create a worktree or an agent, the plugin records the start in `<paseo home>/plugin-data/host-balancer/starts/`, one file per start, holding ids and a time only, readable by its owner only. `<paseo home>` is `PASEO_HOME`, or `~/.paseo`. The record is removed when the start completes or its cleanup succeeds. A workspace that `pick_host` has returned is complete and is never treated as left over. A file that does not hold a valid record is renamed to `.corrupt` and ignored. One that only cannot be read for now is left as it is.
 
-A later run of the plugin goes through the records it finds. Paseo gives a plugin no access when it starts, so this begins the first time an agent opens a session or takes a turn, or the app panel asks for something. A record is not touched until it is nearly eight minutes old, because the old start may still be running. Then the recorded workspace is archived, without force, only if:
+A later run of the plugin goes through the records it finds. Paseo gives a plugin no access when it starts, so this begins the first time an agent opens a session or takes a turn, or the app panel asks for something. A record is not touched until it is nearly nine minutes old, because the old start may still be running. Then the recorded workspace is archived, without force, only if:
 
 - its host is online and its daemon is 0.22 or later;
 - exactly one workspace there carries the record's random mark, in a `hb-...` directory;
-- it holds no agent but the one the record names, and that agent is closed, is not waiting for a permission, and is not waiting on background work or on an agent it started;
+- it holds no agent that is not archived;
+- the daemon lists no terminal that belongs to it or runs in its directory, and could be asked;
 - the remote daemon does not refuse, for example over a file that is not committed.
 
-Otherwise it is left alone, the record is kept, the plugin log says why, and the next run tries again. An idle agent, or one that ended in an error, is left alone too, because Paseo does not tell a plugin whether a subagent or workflow it started is still running. Its workspace stays until the agent is closed or you archive it yourself. A record of which the host has nothing left is removed. The local branch in the mapped checkout stays, as with any archive.
+**Archiving such a workspace runs the repository's `worktree.teardown` on that host, with nobody watching**, as any archive does (see [the `pick_host` tool](#the-pick_host-tool)).
+
+A workspace with an agent in it is left alone, also when the agent is closed. A daemon closes agents by itself, after a restart for example, and nothing it tells a plugin shows that nobody has used the agent or its workspace since. So a start that was interrupted after its agent was made stays until you archive the workspace or the agent yourself. Once the agent is archived, a later run archives the workspace. A terminal keeps it too, including one that the repository's `worktree.terminals` opened.
+
+Otherwise it is left alone, the record is kept, the plugin log says why, and the next run tries again. A host that is not connected is also tried again in the same run, six times over about half an hour. A record is removed only when the host, asked for its workspaces once more, no longer lists the workspace; the same holds for the cleanup of a start that failed. The local branch in the mapped checkout stays, as with any archive.
 
 This does not cover everything. A cancelled call's answer reaches nobody: if the cancel arrives after `pick_host` has finished, the workspace counts as handed over. A create that the host finishes after the record was checked is not seen. A plugin that stops during a create, or a host that cannot be reached afterwards, can leave the `hb-base-...` branch in the mapped checkout. The cleanup does not remove it, and `git branch -D` does. The probe workspace and agents started on the local host are not recorded. The plugin log records the id of each workspace and agent before creating it, and a line starting `COULD NOT ARCHIVE` or `left alone` for what it could not remove. Check `paseo plugin logs host-balancer` and archive those on that host.
 

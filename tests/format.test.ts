@@ -7,6 +7,7 @@ import {
   loadLines,
   newRequestId,
   unknownStart,
+  unsettledSend,
 } from "../client/format.ts";
 import { startRpc, type HostRow, type Overview } from "../shared/rpc.ts";
 
@@ -57,6 +58,12 @@ test("a refused start request keeps its reason", () => {
 test("an unknown start is said to have no known outcome", () => {
   assert.match(unknownStart(undefined), /outcome is no longer known.*may have been started.*every host/);
   assert.doesNotMatch(unknownStart("prompt: too long"), /no longer known/);
+});
+
+test("while a failed start may have arrived, every host is to be checked", () => {
+  for (const text of [unknownStart("timed out"), unsettledSend("timed out")]) {
+    assert.match(text, /^The start request failed: timed out\n.*every host/);
+  }
 });
 
 test("an overview still being read is asked for again, unless nobody wants it", async () => {
