@@ -47,6 +47,8 @@ interface Faults {
   /** What the mapped checkout reports about itself. */
   checkoutLines?: string[];
   fetchExit?: number;
+  refsExit?: number;
+  refsLines?: string[];
   archive?: (id: string) => object | undefined;
 }
 
@@ -153,6 +155,7 @@ function harness(faults: Faults = {}) {
       commands.push({ workspaceId, command });
       await at(kind);
       if (kind === "checkout") return { exitCode: 0, lines: faults.checkoutLines ?? CHECKOUT };
+      if (kind === "refs") return { exitCode: faults.refsExit ?? 0, lines: faults.refsLines ?? ["HB-REFS"] };
       return kind === "fetch"
         ? { exitCode: faults.fetchExit ?? 0, lines: ["https://u:s3cret@example.com/o/r"] }
         : { exitCode: 0, lines: faults.verifyLines ?? [HEAD, ""] };
@@ -227,13 +230,14 @@ test("a remote placement: fetch, worktree from the commit, HEAD check, then the 
     "probe",
     "checkout",
     "fetch",
+    "refs",
     "workspace",
     "verify",
     "agent",
     "dispose remote",
   ]);
 
-  const [, fetch, verify] = h.commands;
+  const [, fetch, , verify] = h.commands;
   assert.equal(fetch!.workspaceId, "wks_probe");
   assert.equal(fetch!.command.cwd, PATH);
   assert.match(fetch!.command.script, /GIT_TERMINAL_PROMPT=0 git fetch --quiet --prune origin '\+refs\/heads\/\*:refs\/remotes\/origin\/\*'$/);
@@ -264,7 +268,7 @@ test("a remote placement: fetch, worktree from the commit, HEAD check, then the 
   });
   assert.deepEqual(
     result.steps.map((s) => [s.step, s.ok]),
-    [["connect", true], ["checkout", true], ["fetch", true], ["worktree", true], ["verify", true], ["agent", true]],
+    [["connect", true], ["checkout", true], ["fetch", true], ["refs", true], ["worktree", true], ["verify", true], ["agent", true]],
   );
 });
 
@@ -278,7 +282,7 @@ test("preparing creates no agent, and without fetchFirst fetches nothing", async
   assert.ok(result.ok);
   assert.equal(result.head, HEAD);
   assert.equal(result.serverId, "srv-1");
-  assert.deepEqual(h.log, ["connect srv-1", "probe", "checkout", "workspace", "verify", "dispose remote"]);
+  assert.deepEqual(h.log, ["connect srv-1", "probe", "checkout", "refs", "workspace", "verify", "dispose remote"]);
   assert.equal(h.creates.agent.length, 0);
 });
 
@@ -440,7 +444,8 @@ test("cancel before each creation means that creation never happens", async () =
     ["connect srv-1", "probe"],
     ["probe", "checkout"],
     ["checkout", "fetch"],
-    ["fetch", "workspace"],
+    ["fetch", "refs"],
+    ["refs", "workspace"],
     ["workspace", "verify"],
     ["verify", "agent"],
   ] as const;
@@ -808,18 +813,16 @@ function realFetch(t: { after: (fn: () => void) => void }) {
   const origin = join(root, "origin");
   git(origin, "commit", "-q", "--allow-empty", "-m", "one");
   const mapped = join(root, "mapped");
-  const prepare = () => {
-    const h = harness();
+  const prepare = (head = HEAD, h = harness()) => {
     const remote = h.deps.remote;
     h.deps.remote = async (api, workspaceId, command, options) => {
-      if (!command.name.endsWith("fetch")) return remote(api, workspaceId, command, options);
-      const exitCode = await promisify(execFile)("/bin/sh", ["-c", command.script], { cwd: mapped, env }).then(
-        () => 0,
-        () => 1,
+      if (!/ (fetch|refs)$/.test(command.name)) return remote(api, workspaceId, command, options);
+      return promisify(execFile)("/bin/sh", ["-c", command.script], { cwd: mapped, env }).then(
+        ({ stdout }) => ({ exitCode: 0, lines: stdout.split("\n") }),
+        () => ({ exitCode: 1, lines: [] }),
       );
-      return { exitCode, lines: [] };
     };
-    return prepareRemote(h.deps, input, signal());
+    return prepareRemote(h.deps, { ...input, repo: { ...input.repo, head } }, signal());
   };
   return { root, origin, mapped, git, prepare };
 }
@@ -832,7 +835,7 @@ test("concurrent placements just after a push all get their fetch, in a real che
   git(origin, "commit", "-q", "--allow-empty", "-m", "two");
   for (const branch of branches) git(origin, "branch", "-f", branch, "main");
 
-  const results = await Promise.all(Array.from({ length: 5 }, prepare));
+  const results = await Promise.all(Array.from({ length: 5 }, () => prepare()));
   assert.deepEqual(results.map((r) => (r.ok ? "ok" : r.error)), ["ok", "ok", "ok", "ok", "ok"]);
   assert.equal(git(mapped, "rev-parse", "origin/b19"), git(origin, "rev-parse", "main"));
 });
@@ -847,6 +850,57 @@ test("a branch replaced by one under its name does not block later fetches", asy
   const result = await prepare();
   assert.equal(result.ok, true, result.ok ? "" : result.error);
   git(mapped, "rev-parse", "--verify", "origin/feat/new");
+});
+
+const namedAfterHead = [
+  // A branch on origin, which the fetch brings in as a remote-tracking branch.
+  { kind: "branch", on: "origin", ref: "refs/heads/", fetched: "refs/remotes/origin/" },
+  // A tag on origin, which the fetch follows.
+  { kind: "tag", on: "origin", ref: "refs/tags/", fetched: "refs/tags/" },
+  { kind: "local branch", on: "mapped", ref: "refs/heads/", fetched: "refs/heads/" },
+  { kind: "branch of a remote with a slash", on: "mapped", ref: "refs/remotes/a/b/", fetched: "refs/remotes/a/b/" },
+] as const;
+
+for (const { kind, on, ref, fetched } of namedAfterHead) {
+  test(`a ${kind} named after HEAD stops the create`, async (t) => {
+    const { root, origin, mapped, git, prepare } = realFetch(t);
+    const head = git(origin, "rev-parse", "main");
+    // Another commit's name is nobody's business.
+    git(origin, "update-ref", `refs/heads/${"f".repeat(40)}`, head);
+    git(root, "clone", "-q", `file://${origin}`, mapped);
+    const clean = await prepare();
+    assert.equal(clean.ok, true, clean.ok ? "" : clean.error);
+
+    git(origin, "commit", "-q", "--allow-empty", "-m", "not HEAD");
+    git(on === "origin" ? origin : mapped, "update-ref", `${ref}${head}`, on === "origin" ? "main" : head);
+    const h = harness();
+    const result = failed(await prepare(head, h));
+    assert.match(result.error, new RegExp(`has a branch or tag named ${head}`));
+    assert.equal(h.creates.workspace.length, 0);
+    git(mapped, "show-ref", "--verify", `${fetched}${head}`);
+  });
+}
+
+test("a ref report that is incomplete or failed creates nothing, whatever allowScripts says", async (t) => {
+  const target = { ...input.target, allowScripts: true };
+  for (const faults of [
+    { refsLines: [] },
+    { refsLines: ["b".repeat(40)] },
+    { refsLines: ["HB-REFS", "fatal: not a git repository"] },
+    { refsExit: 1 },
+    { refsLines: ["HB-REFS", HEAD] },
+  ]) {
+    const h = run(faults, { target });
+    failed(await h.result);
+    assert.equal(h.creates.workspace.length, 0, JSON.stringify(faults));
+  }
+  // Outside a repository the script itself must fail, not report no refs.
+  const root = mkdtempSync(join(tmpdir(), "hb-refs-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const h = run();
+  await h.result;
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: tmpdir() };
+  assert.throws(() => execFileSync("/bin/sh", ["-c", scriptOf(h, "refs")], { cwd: root, env, stdio: "pipe" }));
 });
 
 // ---------------------------------------------------------------------------------------------

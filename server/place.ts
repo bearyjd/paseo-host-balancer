@@ -74,6 +74,15 @@ const FETCH_SCRIPT = [
   "GIT_TERMINAL_PROMPT=0 git fetch --quiet --prune origin '+refs/heads/*:refs/remotes/origin/*'",
 ].join("\n");
 const VERIFY_SCRIPT = "git rev-parse HEAD";
+// Refs named like a commit ID. Paseo takes the refName of a create as a branch or tag before it
+// takes it as a commit. The HB-REFS line shows that the top of the output was not lost.
+const REFS_SCRIPT = [
+  "refs=$(git for-each-ref --format='%(refname:lstrip=-1)' 'refs/heads/*' 'refs/tags/*' refs/remotes 2>/dev/null) && {",
+  "  echo HB-REFS",
+  "  printf '%s\\n' \"$refs\" | grep -E '^[0-9a-f]{40,64}$'",
+  "  [ $? -le 1 ]",
+  "}",
+].join("\n");
 // The first URL of origin, as configured: the one git fetches from. Paseo copies the checkout's
 // own paseo.json into a new worktree that has none.
 const CHECKOUT_SCRIPT = [
@@ -342,7 +351,19 @@ function checkCheckout(lines: string[], { target, repo }: PrepareInput): void {
   }
 }
 
-/** Checkout check, fetch, worktree and HEAD check, on an open client. Throws on failure. */
+/** Throws when Paseo would take head for a branch or tag of the mapped checkout. */
+function checkRefs(lines: string[], head: string): void {
+  const [header, ...names] = lines.map((line) => line.trim()).filter(Boolean);
+  if (header !== "HB-REFS" || !names.every((name) => /^[0-9a-f]{40,64}$/.test(name))) {
+    throw new Error("the refs of the mapped checkout on that host could not be read");
+  }
+  if (names.includes(head)) {
+    const why = "Paseo would cut the worktree from it instead of the commit";
+    throw new Error(`the mapped checkout on that host has a branch or tag named ${head}; ${why}. Delete it there and on origin`);
+  }
+}
+
+/** Checkout check, fetch, ref check, worktree and HEAD check, on an open client. Throws on failure. */
 async function prepareOn(
   deps: PlaceDeps,
   api: PaseoApi,
@@ -408,6 +429,16 @@ async function prepareOn(
     });
   }
 
+  // After the fetch, which can bring such a ref in.
+  await step(clock, ledger.steps, "refs", async () => {
+    const lines = await remoteCommand(
+      probeId,
+      { name: "host-balancer refs", script: REFS_SCRIPT, cwd: target.path },
+      VERIFY_DEADLINE_MS,
+    );
+    checkRefs(lines, repo.head);
+  });
+
   const workspace = await step(clock, ledger.steps, "worktree", async () => {
     const id = `wks_${randomBytes(8).toString("hex")}`;
     const unique = `${WORKTREE_PREFIX}${randomBytes(6).toString("hex")}`;
@@ -457,7 +488,7 @@ async function prepareOn(
 }
 
 /**
- * A check of the mapped checkout, the fetch (when fetchFirst), then a new worktree workspace at the pushed commit repo.head, made
+ * A check of the mapped checkout, the fetch (when fetchFirst), a check that no branch or tag is named repo.head, then a new worktree workspace at the pushed commit repo.head, made
  * from the mapped checkout on a branch of its own, then a fixed `git rev-parse HEAD` in it, which
  * must equal repo.head. Never uses the existing checkout as the agent's workspace. Without
  * fetchFirst the create fails when the checkout does not have the commit yet. Starts no agent, so

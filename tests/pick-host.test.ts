@@ -111,6 +111,8 @@ function harness(options: Options = {}) {
           ? loadLines(options.remote ?? {})
           : script.includes("HB-ORIGIN")
             ? [`HB-ORIGIN ${options.origin ?? REPO}`, "HB-PREFIX", "HB-SEED no"]
+            : script.includes("HB-REFS")
+              ? ["HB-REFS"]
             : script.includes("rev-parse")
             ? [options.worktreeHead ?? HEAD]
             : [];
@@ -405,7 +407,7 @@ test("a failed step returns isError with the step report, archives and records n
   assert.equal(result.ok, false);
   assert.equal(result.target, null);
   assert.match(text, /no fallback to another host/);
-  assert.match(text, /connect ok in \d+ ms; checkout ok in \d+ ms; fetch ok in \d+ ms; worktree ok in \d+ ms; verify failed/);
+  assert.match(text, /connect ok in \d+ ms; checkout ok in \d+ ms; fetch ok in \d+ ms; refs ok in \d+ ms; worktree ok in \d+ ms; verify failed/);
   assert.match(text, /Archived: workspace wks_/);
   assert.deepEqual(h.worktreesLeft(), []);
   assert.equal(h.deps.recent.count("srv-remote", 60_000), 0);

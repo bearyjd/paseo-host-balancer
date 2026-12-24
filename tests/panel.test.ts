@@ -81,6 +81,8 @@ function harness(options: Options = {}) {
           ? loadLines(0, options.remoteAvailableMb ?? 8000)
           : script.includes("HB-ORIGIN")
             ? [`HB-ORIGIN ${REPO}`, "HB-PREFIX", "HB-SEED no"]
+            : script.includes("HB-REFS")
+              ? ["HB-REFS"]
             : script.includes("rev-parse")
             ? [HEAD]
             : [];
