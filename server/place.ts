@@ -190,6 +190,8 @@ interface Ledger {
   unverified: Unverified[];
   /** The record on disk of what this call creates on a remote host. */
   record?: StartRecord;
+  /** A workspace create rejected and none was listed: the host may still be making it. */
+  unlisted?: boolean;
 }
 
 const newLedger = (): Ledger => ({ steps: [], created: [], unverified: [] });
@@ -229,7 +231,7 @@ async function fail(
       ? await archiveCreated(api, ledger.created, clock)
       : { archived: [], failed: [] };
   cleanup.failed.push(...ledger.unverified);
-  if (cleanup.failed.length === 0) {
+  if (cleanup.failed.length === 0 && !ledger.unlisted) {
     try {
       completeRecord(deps, ledger);
     } catch (why) {
@@ -330,6 +332,8 @@ async function creating<T>(
     try {
       const ids = await bounded(clock, find(), CLEANUP_TIMEOUT_MS);
       ledger.created.push(...ids.map((id) => ({ ...wanted, id })));
+      // Its record stays for a later run. An agent needs none of this: it goes with its workspace.
+      if (ids.length === 0 && wanted.kind === "workspace") ledger.unlisted = true;
       if (ids.length === 0 && error instanceof Unsettled) {
         ledger.unverified.push({ ...wanted, error: "still being created; it may appear later" });
       }

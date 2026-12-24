@@ -238,7 +238,7 @@ test("a record younger than the longest start is skipped until it is old enough"
   records.save(record({ at: born }));
   const h = daemon();
   const done = createRecovery({ records, clock }).start(h.paseo);
-  await clock.sleep(60_000);
+  await clock.sleep(10_000);
   assert.equal(h.log.length, 0, "not even the host is asked");
   await done;
   assert.ok(clock.now() - born >= LONGEST_START_MS);

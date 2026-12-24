@@ -970,3 +970,17 @@ test("a local placement records nothing", async () => {
   assert.equal((await placeLocal(deps, local, new AbortController().signal)).ok, true);
   assert.doesNotMatch(lines.join("\n"), /record/);
 });
+
+test("a workspace create that rejects with nothing listed yet keeps its record", async () => {
+  const h: ReturnType<typeof harness> = harness({
+    at: (point) => {
+      if (point !== "workspace") return;
+      // Not listed yet: the host is still making it.
+      h.workspaces.clear();
+      throw new Error("connection lost");
+    },
+  });
+  const result = failed(await placeRemote(h.deps, input, new AbortController().signal));
+  assert.deepEqual(result.cleanup, { archived: [], failed: [] });
+  assert.equal(h.records.size, 1);
+});
