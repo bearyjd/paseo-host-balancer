@@ -120,7 +120,7 @@ function fakeHost(options: FakeOptions = {}) {
       create(input: any) {
         seen.workspace.push(input);
         return step("create-workspace", () => {
-          pages[0]!.push({ id: "created", title: input.title, name: input.title });
+          pages[0]!.push({ id: "created", title: input.title, name: input.title, metadata: input.metadata });
           return { id: "created" };
         });
       },
@@ -239,22 +239,28 @@ test("cancel stops a local read, and nothing runs when already cancelled", async
 
 const live = () => new AbortController().signal;
 
-test("an existing probe workspace is reused, found by title, name or metadata on any page", async () => {
+test("an existing probe workspace is reused, found by its metadata on any page, whatever its title", async () => {
+  const marked = { id: "probe", title: "renamed", metadata: { [PROBE_METADATA_KEY]: 1 } };
+  const host = fakeHost({ pages: [[{ id: "other", title: "work" }], [marked]] });
+  assert.equal(await ensureProbeWorkspace(host.api, newId(), path, live()), "probe");
+  assert.equal(host.count("create-workspace"), 0);
+  assert.equal(host.count("list"), 2);
+});
+
+test("a user's workspace is never adopted by its title or name", async () => {
   const marks = [
     { title: PROBE_WORKSPACE_TITLE },
     { name: PROBE_WORKSPACE_TITLE },
-    { title: "renamed", metadata: { [PROBE_METADATA_KEY]: 1 } },
+    { metadata: { [PROBE_METADATA_KEY]: null } },
   ];
   for (const mark of marks) {
-    const host = fakeHost({ pages: [[{ id: "other", title: "work" }], [{ id: "probe", ...mark }]] });
-    assert.equal(await ensureProbeWorkspace(host.api, newId(), path, live()), "probe");
-    assert.equal(host.count("create-workspace"), 0);
-    assert.equal(host.count("list"), 2);
+    const host = fakeHost({ pages: [[{ id: "users", ...mark }]] });
+    assert.equal(await ensureProbeWorkspace(host.api, newId(), path, live()), "created");
   }
 });
 
 test("the probe workspace is created as a background directory when there is none", async () => {
-  const host = fakeHost({ pages: [[{ id: "old", title: PROBE_WORKSPACE_TITLE, archivingAt: "2026-01-01" }]] });
+  const host = fakeHost({ pages: [[{ id: "old", metadata: { [PROBE_METADATA_KEY]: 1 }, archivingAt: "2026-01-01" }]] });
   assert.equal(await ensureProbeWorkspace(host.api, newId(), path, live()), "created");
   assert.equal(host.seen.list[0].includeBackground, true);
   assert.equal(host.seen.list[0].filter.includeBackground, true);
@@ -343,6 +349,24 @@ test("a failed script or unreadable output is a failed reading, still cleaned up
     assert.equal(host.count("kill"), 1);
     assert.equal(host.count("dispose"), 1);
   }
+});
+
+test("a secret in a connection error is not in the reading", async () => {
+  const paseo = {
+    hosts: {
+      client: async () => {
+        throw new Error("cannot open tcp://tower:6767?password=hunter2");
+      },
+    },
+  } as unknown as PaseoApi;
+  const reading = await readRemoteLoad(
+    { clock: systemClock, run: runCommand, paseo },
+    { serverId: newId(), path },
+    { signal: live(), deadlineMs: 5000 },
+  );
+  assert.ok(!reading.ok);
+  assert.match(reading.reason, /cannot open tcp:\/\/tower:6767\?\[redacted\] \(while connecting\)/);
+  assert.doesNotMatch(reading.reason, /hunter2/);
 });
 
 test("a remote error is reported and the client disposed", async () => {
@@ -496,7 +520,7 @@ function shellHost() {
   const api = {
     workspaces: {
       list: async () => ({
-        entries: [{ id: "probe", title: PROBE_WORKSPACE_TITLE }],
+        entries: [{ id: "probe", metadata: { [PROBE_METADATA_KEY]: 1 } }],
         pageInfo: { hasMore: false, nextCursor: null },
       }),
     },

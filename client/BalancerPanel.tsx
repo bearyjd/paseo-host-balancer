@@ -4,6 +4,7 @@ import { useHosts, useRpc, type PluginWorkspacePanelProps } from "@getpaseo/plug
 import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import { errorText } from "../shared/redact.ts";
 import {
   overviewRpc,
   startRpc,
@@ -12,7 +13,7 @@ import {
   type Overview,
   type StartResult,
 } from "../shared/rpc.ts";
-import { hostTitle, isProviderModel, loadLines, newRequestId, unknownStart } from "./format.ts";
+import { finishedOverview, hostTitle, isProviderModel, loadLines, newRequestId, unknownStart } from "./format.ts";
 
 const POLL_MS = 1000;
 
@@ -20,8 +21,6 @@ const POLL_MS = 1000;
 const running = new Map<string, string>();
 /** The last provider and mode used, for the next time the panel opens. */
 const lastUsed = { provider: "", modeId: "" };
-
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspacePanelProps) {
   const readOverview = useRpc(overviewRpc);
@@ -51,7 +50,11 @@ export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspac
     setReading(true);
     let next: Overview;
     try {
-      next = await readOverview({ workspaceId });
+      const requestId = newRequestId();
+      next = await finishedOverview(
+        () => readOverview({ workspaceId, requestId }),
+        () => mine === latest.current,
+      );
     } catch (error) {
       next = { ok: false, error: errorText(error) };
     }

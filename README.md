@@ -33,13 +33,15 @@ In a workspace, open the Command Center and choose "Start on best host", or open
 
 Type the task, a `provider/model` and optionally a mode, then press **Start on best host**. The agent is started on the host chosen at that moment, by the same rules as `pick_host`: in this workspace's own checkout on the local host, or in a new worktree on a remote one. Nothing starts without that press. There is no calling agent here, so `release_host` does not apply: archive a remote workspace yourself when you are done.
 
-The load is read when the panel opens and when you press **Refresh**.
+The load is read when the panel opens and when you press **Refresh**. A read that takes longer than one request may is asked for again until it is done, and gives up after 90 s. Listing the connected hosts has its own limit of 10 s, in the panel and in both tools.
+
+The plugin keeps the outcome of the last 50 finished starts. For an older one, or after a plugin reload, the panel says that the outcome is no longer known.
 
 ## The `pick_host` tool
 
 Agents get a tool called `pick_host`. It reads the load of the local host and of every connected host that has the repository, picks one, and says why and which hosts it skipped.
 
-It does **not** start the agent. It returns `serverId` and `workspaceId`, and the calling agent passes them to Paseo's own `create_agent`, so that the new agent reports back to its caller. Set `settings.modeId` there: an agent that has to ask for approval on another host waits where nobody is looking.
+It does **not** start the agent. It returns `serverId` and `workspaceId`, and the calling agent passes them to Paseo's own `create_agent`, so that the new agent reports back to its caller. Unattended work may stop at an approval, and on another host it waits where nobody is looking. The mode is the user's choice: the calling agent sets `settings.modeId` there only to a mode the user chose.
 
 | Input | Meaning |
 | --- | --- |
@@ -57,7 +59,7 @@ Paseo's `archive_workspace` works only on the local host, so the plugin adds `re
 
 It only archives a worktree that `pick_host` prepared for that same agent, and it never forces: the remote daemon refuses when an agent is still running there or a file is not committed, and the reason is returned. If the daemon archives the workspace but cannot remove its directory, the answer says so. Commits that were not pushed do not block it. They stay on the `hb-...` branch in the mapped checkout on that host, which archiving leaves behind.
 
-Reading a remote host's load needs one background workspace there, titled `host-balancer probe`. It is created on first use and reused.
+Reading a remote host's load needs one background workspace there, titled `host-balancer probe`. It is created on first use and reused. It is recognised by a mark in its metadata, not by its title, so a workspace of yours with that title is left alone.
 
 ## Setup
 
@@ -99,6 +101,7 @@ The cost of a host is `load1 / cpus + memoryWeight x memory used share + swapWei
 ## Limits
 
 - Linux hosts only: load is read from `/proc`.
+- Error text from a host connection is redacted by pattern: URL credentials, queries and fragments, bearer tokens, `password=`-like pairs and a few known token shapes. A secret written any other way is not recognised.
 - Uncommitted work is not copied to a remote host.
 - Files marked `assume-unchanged` or `skip-worktree` are not seen as changes.
 - Anything that can write the repository's `.git/config` can make the plugin's `git` calls run commands as the daemon user, for example through `core.sshCommand`. Paseo's own git calls share much of this.
