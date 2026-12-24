@@ -1,7 +1,7 @@
 // A fake daemon API that keeps what was created, so a test can ask what a call left behind.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -33,6 +33,9 @@ const clock: Clock = {
     }),
 };
 
+const ORIGIN = "HB-ORIGIN git@example.com:owner/repo.git";
+const CHECKOUT = [ORIGIN, "HB-PREFIX ", "HB-SEED no"];
+
 interface Faults {
   /** Runs at each point the call reaches, with that point's name. May throw or never settle. */
   at?: (point: string) => unknown;
@@ -41,6 +44,8 @@ interface Faults {
   /** The host names the worktree directory itself. */
   ownDirectoryNames?: boolean;
   verifyLines?: string[];
+  /** What the mapped checkout reports about itself. */
+  checkoutLines?: string[];
   fetchExit?: number;
   archive?: (id: string) => object | undefined;
 }
@@ -144,9 +149,10 @@ function harness(faults: Faults = {}) {
       return "wks_probe";
     },
     remote: async (_api, workspaceId, command) => {
-      const kind = command.name.endsWith("fetch") ? "fetch" : "verify";
+      const kind = command.name.split(" ")[1]!;
       commands.push({ workspaceId, command });
       await at(kind);
+      if (kind === "checkout") return { exitCode: 0, lines: faults.checkoutLines ?? CHECKOUT };
       return kind === "fetch"
         ? { exitCode: faults.fetchExit ?? 0, lines: ["https://u:s3cret@example.com/o/r"] }
         : { exitCode: 0, lines: faults.verifyLines ?? [HEAD, ""] };
@@ -157,7 +163,12 @@ function harness(faults: Faults = {}) {
 
 const input: RemotePlacementInput = {
   target: { host: { serverId: "srv-1", label: "tower", isLocal: false }, path: PATH },
-  repo: { repoKey: "example.com/owner/repo", branch: "main", head: HEAD },
+  repo: {
+    repoKey: "example.com/owner/repo",
+    branch: "main",
+    head: HEAD,
+    paseoJson: { present: false, runs: null },
+  },
   fetchFirst: true,
   agent: { prompt: "do it", provider: "claude/some-model", modeId: "auto", title: "job" },
 };
@@ -167,6 +178,9 @@ const run = (faults: Faults = {}, extra: Partial<RemotePlacementInput> = {}, sig
   const result = placeRemote(h.deps, { ...input, ...extra }, signal ?? new AbortController().signal);
   return { ...h, result };
 };
+
+const scriptOf = (h: ReturnType<typeof harness>, kind: string) =>
+  h.commands.find((c) => c.command.name.endsWith(kind))!.command.script;
 
 /** Nothing of this call's is left, and the client was disposed. */
 function assertClean(h: ReturnType<typeof harness>) {
@@ -197,7 +211,7 @@ test("the fixed fetch brings a branch that a single-branch clone does not track"
     git(origin, "commit", "-q", "--allow-empty", "-m", "two");
     const head = git(origin, "rev-parse", "HEAD");
 
-    execFileSync("/bin/sh", ["-c", h.commands[0]!.command.script], { cwd: join(root, "clone") });
+    execFileSync("/bin/sh", ["-c", scriptOf(h, "fetch")], { cwd: join(root, "clone") });
     assert.equal(git(join(root, "clone"), "cat-file", "-t", head), "commit");
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -211,6 +225,7 @@ test("a remote placement: fetch, worktree from the commit, HEAD check, then the 
   assert.deepEqual(h.log, [
     "connect srv-1",
     "probe",
+    "checkout",
     "fetch",
     "workspace",
     "verify",
@@ -218,7 +233,7 @@ test("a remote placement: fetch, worktree from the commit, HEAD check, then the 
     "dispose remote",
   ]);
 
-  const [fetch, verify] = h.commands;
+  const [, fetch, verify] = h.commands;
   assert.equal(fetch!.workspaceId, "wks_probe");
   assert.equal(fetch!.command.cwd, PATH);
   assert.match(fetch!.command.script, /GIT_TERMINAL_PROMPT=0 git fetch --quiet --prune origin '\+refs\/heads\/\*:refs\/remotes\/origin\/\*'$/);
@@ -249,11 +264,11 @@ test("a remote placement: fetch, worktree from the commit, HEAD check, then the 
   });
   assert.deepEqual(
     result.steps.map((s) => [s.step, s.ok]),
-    [["connect", true], ["fetch", true], ["worktree", true], ["verify", true], ["agent", true]],
+    [["connect", true], ["checkout", true], ["fetch", true], ["worktree", true], ["verify", true], ["agent", true]],
   );
 });
 
-test("preparing creates no agent, and without fetchFirst touches no probe workspace", async () => {
+test("preparing creates no agent, and without fetchFirst fetches nothing", async () => {
   const h = harness();
   const result = await prepareRemote(
     h.deps,
@@ -263,7 +278,7 @@ test("preparing creates no agent, and without fetchFirst touches no probe worksp
   assert.ok(result.ok);
   assert.equal(result.head, HEAD);
   assert.equal(result.serverId, "srv-1");
-  assert.deepEqual(h.log, ["connect srv-1", "workspace", "verify", "dispose remote"]);
+  assert.deepEqual(h.log, ["connect srv-1", "probe", "checkout", "workspace", "verify", "dispose remote"]);
   assert.equal(h.creates.agent.length, 0);
 });
 
@@ -423,7 +438,8 @@ test("cancel before each creation means that creation never happens", async () =
   // The point after which the signal aborts, and what must not be reached then.
   const cases = [
     ["connect srv-1", "probe"],
-    ["probe", "fetch"],
+    ["probe", "checkout"],
+    ["checkout", "fetch"],
     ["fetch", "workspace"],
     ["workspace", "verify"],
     ["verify", "agent"],
@@ -483,7 +499,7 @@ test("preparing that is cancelled during the HEAD check hands nothing back", asy
 test("the fetch script stops ssh prompting, unless an ssh command is configured", async (t) => {
   const h = harness();
   assert.ok((await prepareRemote(h.deps, input, new AbortController().signal)).ok);
-  const script = h.commands[0]!.command.script;
+  const script = scriptOf(h, "fetch");
 
   const root = mkdtempSync(join(tmpdir(), "hb-place-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -536,7 +552,7 @@ test("the fixed scripts do their job under a real /bin/sh", async (t) => {
 
   const h = harness();
   assert.ok((await prepareRemote(h.deps, input, new AbortController().signal)).ok);
-  const [fetch, verify] = h.commands.map((c) => c.command.script);
+  const [fetch, verify] = [scriptOf(h, "fetch"), scriptOf(h, "verify")];
   const mapped = join(root, "mapped");
   assert.throws(() => sh(mapped, `git cat-file -e ${head} 2>/dev/null`));
   sh(mapped, fetch!);
@@ -882,4 +898,102 @@ test("the answer does not wait for the client to be disposed", { timeout: 5000 }
   };
   assert.equal((await placeRemote({ ...h.deps, clock: slow }, input, signal())).ok, true);
   assert.ok(h.log.includes("dispose remote"));
+});
+
+// ---------------------------------------------------------------------------------------------
+// Trust of the mapped checkout
+
+const refusedCheckout = async (faults: Faults, extra: Partial<RemotePlacementInput> = {}) => {
+  const h = run(faults, extra);
+  const result = failed(await h.result);
+  assert.deepEqual(h.log, ["connect srv-1", "probe", "checkout", "dispose remote"], "nothing fetched or made");
+  return result;
+};
+
+test("a mapped checkout of another repository gets nothing fetched or created", async () => {
+  for (const origin of [
+    "HB-ORIGIN git@example.com:someone/else.git",
+    "HB-ORIGIN git@example.com:/owner/repo.git",
+    "HB-ORIGIN /srv/git/repo.git",
+    "HB-ORIGIN",
+  ]) {
+    for (const fetchFirst of [true, false]) {
+      const checkoutLines = [origin, "HB-PREFIX", "HB-SEED no"];
+      const result = await refusedCheckout({ checkoutLines }, { fetchFirst });
+      assert.match(result.error, /origin of the mapped checkout on that host is not example\.com\/owner\/repo/, origin);
+    }
+  }
+});
+
+test("allowScripts does not let another repository through", async () => {
+  const checkoutLines = ["HB-ORIGIN https://example.com/someone/else", "HB-PREFIX", "HB-SEED no"];
+  const target = { ...input.target, allowScripts: true };
+  assert.match((await refusedCheckout({ checkoutLines }, { target })).error, /origin/);
+});
+
+test("the origin URL, with its password, is never reported", async () => {
+  const lines: string[] = [];
+  const h = harness({
+    checkoutLines: ["HB-ORIGIN https://u:s3cret@example.com/someone/else", "HB-PREFIX", "HB-SEED no"],
+  });
+  h.deps.log = (line) => lines.push(line);
+  const result = failed(await placeRemote(h.deps, input, signal()));
+  assert.doesNotMatch(JSON.stringify([result, lines]), /s3cret|someone/);
+});
+
+test("a report about the checkout that is not exactly as expected is refused", async () => {
+  for (const checkoutLines of [
+    [],
+    [ORIGIN],
+    [ORIGIN, "HB-PREFIX"],
+    [ORIGIN, "wrapped-tail", "HB-PREFIX", "HB-SEED no"],
+    [ORIGIN, "HB-PREFIX", "HB-SEED no", "more"],
+  ]) {
+    const result = await refusedCheckout({ checkoutLines });
+    assert.match(result.error, /could not be read/, checkoutLines.join("|"));
+  }
+});
+
+test("a mapped path below the top of its checkout is refused without allowScripts", async () => {
+  const checkoutLines = [ORIGIN, "HB-PREFIX packages/app/", "HB-SEED no"];
+  assert.match((await refusedCheckout({ checkoutLines })).error, /not the top.*allowScripts/);
+  const target = { ...input.target, allowScripts: true };
+  assert.ok((await run({ checkoutLines }, { target }).result).ok);
+});
+
+test("a paseo.json that only the mapped checkout has is refused without allowScripts", async () => {
+  const checkoutLines = [ORIGIN, "HB-PREFIX", "HB-SEED yes"];
+  assert.match((await refusedCheckout({ checkoutLines })).error, /would copy it.*allowScripts/);
+  const target = { ...input.target, allowScripts: true };
+  assert.ok((await run({ checkoutLines }, { target }).result).ok);
+  // The commit's own file is not replaced by the checkout's.
+  const repo = { ...input.repo, paseoJson: { present: true, runs: null } };
+  assert.ok((await run({ checkoutLines }, { repo }).result).ok);
+});
+
+test("the checkout script reports origin, prefix and paseo.json under a real /bin/sh", async (t) => {
+  for (const name of Object.keys(process.env)) if (name.startsWith("GIT_")) delete process.env[name];
+  const root = mkdtempSync(join(tmpdir(), "hb-checkout-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const h = run();
+  await h.result;
+  const command = h.commands[0]!.command;
+  assert.equal(command.cwd, PATH);
+  const report = (cwd: string) =>
+    execFileSync("/bin/sh", ["-c", command.script], { cwd, env, encoding: "utf8" }).split("\n").map((l) => l.trim()).filter(Boolean);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env });
+
+  git("init", "-q");
+  assert.deepEqual(report(root), ["HB-ORIGIN", "HB-PREFIX", "HB-SEED no"]);
+  git("remote", "add", "origin", "https://example.com/owner/repo.git");
+  git("remote", "set-url", "--add", "origin", "https://example.com/second/url.git");
+  // As configured, not as insteadOf rewrites it.
+  git("config", "url.https://mirror.example/.insteadOf", "https://example.com/");
+  assert.deepEqual(report(root), ["HB-ORIGIN https://example.com/owner/repo.git", "HB-PREFIX", "HB-SEED no"]);
+  mkdirSync(join(root, "sub"));
+  symlinkSync("nowhere", join(root, "sub", "paseo.json"));
+  assert.deepEqual(report(join(root, "sub")).slice(1), ["HB-PREFIX sub/", "HB-SEED yes"]);
+  writeFileSync(join(root, "paseo.json"), "{}");
+  assert.equal(report(root)[2], "HB-SEED yes");
 });

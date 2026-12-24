@@ -86,3 +86,10 @@ test("the definition is host scoped and uses the schema", () => {
   assert.equal(definition.scope, "host");
   assert.deepEqual(definition.schema.parse({}), { projects: {}, tuning: DEFAULT_TUNING });
 });
+
+test("allowScripts is optional and a boolean", () => {
+  const allowed = schema.parse(withHost({ path: "/srv/repo", allowScripts: true }));
+  assert.equal(allowed.projects[repo]!.remote!.allowScripts, true);
+  assert.equal(schema.parse(withHost({ path: "/srv/repo" })).projects[repo]!.remote!.allowScripts, undefined);
+  assert.equal(schema.safeParse(withHost({ path: "/srv/repo", allowScripts: "yes" })).success, false);
+});

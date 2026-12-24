@@ -43,6 +43,10 @@ interface Options {
   leftBehind?: boolean;
   /** The host refuses to archive, with this warning. */
   blocked?: string;
+  /** The mapped checkout's origin. */
+  origin?: string;
+  /** paseo.json at HEAD. */
+  paseoJson?: string;
   /** Commit the new worktree reports. */
   worktreeHead?: string;
   invalidSettings?: boolean;
@@ -55,6 +59,7 @@ const after = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function harness(options: Options = {}) {
   const log: string[] = [];
+  const scripts: string[] = [];
   const clients = { opened: 0, disposed: 0 };
   /** Everything that was created, and whether the call was already cancelled. */
   const created: { kind: string; late: boolean; source?: any; cwd?: string }[] = [];
@@ -100,10 +105,13 @@ function harness(options: Options = {}) {
         created.push({ kind: "terminal", late: controller.signal.aborted, cwd: request.cwd });
         await at("terminal");
         const script: string = request.args[1];
+        scripts.push(script);
         const marker = /HB-END-[0-9a-f]+/.exec(script)![0];
         const lines = script.includes("HB1 cpus")
           ? loadLines(options.remote ?? {})
-          : script.includes("rev-parse")
+          : script.includes("HB-ORIGIN")
+            ? [`HB-ORIGIN ${options.origin ?? REPO}`, "HB-PREFIX", "HB-SEED no"]
+            : script.includes("rev-parse")
             ? [options.worktreeHead ?? HEAD]
             : [];
         return {
@@ -155,6 +163,8 @@ function harness(options: Options = {}) {
     if (command.endsWith("branch.main.remote")) return ok("origin\0");
     if (command.endsWith("branch.main.merge")) return ok("refs/heads/main\0");
     if (command.endsWith("remote.origin.url")) return ok(`${REPO}\0`);
+    if (command.includes("ls-tree")) return ok(options.paseoJson ? `100644 blob ${"c".repeat(40)}\tpaseo.json\0` : "");
+    if (command.includes("cat-file")) return ok(options.paseoJson ?? "");
     if (command.startsWith("ls-remote")) {
       return ok(`${options.unpushed ? "b".repeat(40) : head}\trefs/heads/main\n`);
     }
@@ -211,7 +221,7 @@ function harness(options: Options = {}) {
 
   const made = (kind: string) => created.filter((item) => item.kind === kind);
   const worktreesLeft = () => [...workspaces.keys()].filter((id) => !id.startsWith("probe-"));
-  return { call, release, controller, log, lines, clients, created, made, workspaces, worktreesLeft, deps };
+  return { call, release, scripts, controller, log, lines, clients, created, made, workspaces, worktreesLeft, deps };
 }
 
 /** A remote host that is clearly cheaper than the local one. */
@@ -395,7 +405,7 @@ test("a failed step returns isError with the step report, archives and records n
   assert.equal(result.ok, false);
   assert.equal(result.target, null);
   assert.match(text, /no fallback to another host/);
-  assert.match(text, /connect ok in \d+ ms; fetch ok in \d+ ms; worktree ok in \d+ ms; verify failed/);
+  assert.match(text, /connect ok in \d+ ms; checkout ok in \d+ ms; fetch ok in \d+ ms; worktree ok in \d+ ms; verify failed/);
   assert.match(text, /Archived: workspace wks_/);
   assert.deepEqual(h.worktreesLeft(), []);
   assert.equal(h.deps.recent.count("srv-remote", 60_000), 0);
@@ -606,4 +616,40 @@ test("a terminal that arrives after a cancel is killed before the client is disp
   const killed = h.log.indexOf("kill", fetch);
   assert.ok(killed > fetch, h.log.join());
   assert.ok(h.log.lastIndexOf("dispose srv-remote") > killed, h.log.join());
+});
+
+test("a chosen remote host with another repository mapped is an error, with no local fallback", async () => {
+  const h = harness({ ...busyLocal, origin: "https://example.com/someone/else.git" });
+  const { output, text, result } = await h.call();
+  assert.equal(output.isError, true);
+  assert.match(text, /origin of the mapped checkout on that host is not example\.com\/owner\/repo/);
+  assert.equal(result.target, null);
+  assert.deepEqual(h.made("worktree"), []);
+  assert.equal(h.deps.recent.count("srv-remote", 60_000), 0);
+});
+
+test("a dry run and a local pick do not look at the mapped checkout", async () => {
+  for (const [options, input] of [
+    [busyLocal, { dryRun: true }],
+    [{}, {}],
+  ] as const) {
+    const h = harness(options);
+    assert.equal((await h.call(input)).result.ok, true);
+    assert.ok(h.scripts.length > 0);
+    assert.ok(!h.scripts.some((script) => script.includes("HB-ORIGIN")));
+  }
+});
+
+test("a paseo.json with setup commands keeps work off a host that has not allowed them", async () => {
+  const paseoJson = JSON.stringify({ worktree: { setup: "make" } });
+  const refused = harness({ ...busyLocal, paseoJson });
+  const first = await refused.call();
+  assert.deepEqual(skippedCodes(first.result), [["tower", "scripts-not-allowed"]]);
+  assert.match(first.text, /allowScripts/);
+  assert.deepEqual(refused.made("worktree"), []);
+
+  const projects = { [REPO]: { tower: { path: MAPPED, allowScripts: true } } };
+  const allowed = harness({ ...busyLocal, paseoJson, projects });
+  assert.equal((await allowed.call()).result.target?.serverId, "srv-remote");
+  assert.equal(allowed.made("worktree").length, 1);
 });

@@ -135,6 +135,8 @@ export interface ProjectHost {
   path: string;
   /** Build tools present there, as free-form names matched exactly against a request's needs. */
   tools: string[];
+  /** Let paseo.json commands run on this host. Absent means no. */
+  allowScripts?: boolean | undefined;
 }
 
 /** Repo remote URL, then host label. */
@@ -158,6 +160,7 @@ export interface HostRef {
 export interface RemoteTarget {
   host: HostRef;
   path: MappedPath;
+  allowScripts?: boolean | undefined;
 }
 
 export interface HostLoad {
@@ -187,6 +190,7 @@ export type ExclusionCode =
   | "git-unsafe"
   | "not-mapped"
   | "missing-tools"
+  | "scripts-not-allowed"
   | "no-reading"
   | "low-memory";
 
@@ -250,6 +254,8 @@ export interface PushedRepo {
   branch: string;
   /** Full commit id: local HEAD, and the tip a fresh ls-remote reported. */
   head: string;
+  /** paseo.json at the root of head. `runs` says why it would run something, else it is null. */
+  paseoJson: { present: boolean; runs: string | null };
 }
 
 /** A failure here excludes remote hosts only; the local host stays eligible. */

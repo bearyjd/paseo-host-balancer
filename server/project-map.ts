@@ -22,7 +22,8 @@ const DEFAULT_PORTS: Record<string, string> = {
 
 /**
  * One key for the scp-like, ssh:// and https:// forms of a remote, with or without ".git" or a
- * trailing slash: "example.com/owner/repo". Drops the scheme, user and password. Null when the
+ * trailing slash: "example.com/owner/repo". An scp-like absolute path ("host:/path") names another
+ * place than a relative one and gets "host//path". Drops the scheme, user and password. Null when the
  * input is not a remote URL with a host, such as a local path. A port other than the scheme's
  * default stays in the key, so two servers on one host are never taken for one repo.
  */
@@ -64,7 +65,9 @@ export function normalizeRemoteUrl(url: string): string | null {
     .replace(/\.git$/, "")
     .replace(/\/+$/, "");
   if (!repo || repo.split("/").some((segment) => segment === "." || segment === "..")) return null;
-  return `${host}${port}/${repo}`;
+  // ssh:// and https:// paths always start with "/", and match the relative form.
+  const root = scheme === null && path.startsWith("/") ? "/" : "";
+  return `${host}${port}/${root}${repo}`;
 }
 
 export interface TargetQuery {
@@ -142,7 +145,7 @@ function entriesFor(projects: ProjectMap, repoKey: string, label: string): Proje
 
 function sameEntry(a: ProjectHost, b: ProjectHost): boolean {
   const tools = (entry: ProjectHost) => JSON.stringify([...new Set(entry.tools)].sort());
-  return a.path === b.path && tools(a) === tools(b);
+  return a.path === b.path && tools(a) === tools(b) && !a.allowScripts === !b.allowScripts;
 }
 
 function toMappedPath(path: string): MappedPath | null {
@@ -158,7 +161,8 @@ const missing = (needs: readonly string[], entry: ProjectHost) =>
  * the local host, even when it is also registered. Excludes, in this order: not online or no
  * serverId ("offline"); a label shared by more than one serverId, the local one included
  * ("ambiguous-label"); a daemon older than 0.22, or of unknown version ("old-daemon"); safety not ok ("git-unsafe", with the problems in the message); no entry
- * for this repo and label ("not-mapped"); a needed tool not listed ("missing-tools"). Two map
+ * for this repo and label ("not-mapped"); a needed tool not listed ("missing-tools"); a paseo.json that would
+ * run something, without allowScripts ("scripts-not-allowed"). Two map
  * keys that normalise to one repo must not be resolved by guessing. Paths come only from
  * `projects`.
  */
@@ -225,7 +229,17 @@ export function selectRemoteTargets(
       exclude("not-mapped", "the mapped path is not a plain absolute path");
       continue;
     }
-    targets.push({ host: { serverId: host.serverId, label: match.label, isLocal: false }, path });
+    const { runs } = safety.repo.paseoJson;
+    if (runs !== null && !entry.allowScripts) {
+      const setting = '"allowScripts": true in the project map entry of this host';
+      exclude("scripts-not-allowed", `paseo.json at HEAD ${runs}; to let it run there, set ${setting}`);
+      continue;
+    }
+    targets.push({
+      host: { serverId: host.serverId, label: match.label, isLocal: false },
+      path,
+      allowScripts: entry.allowScripts,
+    });
   }
   return { targets, excluded };
 }

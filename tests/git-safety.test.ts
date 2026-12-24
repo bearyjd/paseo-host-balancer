@@ -10,6 +10,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -17,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { checkGitSafety } from "../server/git-safety.ts";
+import { whatRuns } from "../server/paseo-config.ts";
 import { runCommand } from "../server/system.ts";
 import type { CommandOptions, CommandRunner, GitSafety } from "../shared/types.ts";
 
@@ -33,6 +35,7 @@ Object.assign(process.env, {
 
 const HTTPS = "https://example.com/owner/repo.git";
 const KEY = "example.com/owner/repo";
+const NO_CONFIG = { present: false, runs: null };
 const roots: string[] = [];
 after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
 
@@ -77,7 +80,7 @@ function codes(safety: GitSafety): string[] {
 
 test("a clean, pushed branch is safe", async () => {
   const { work, head } = fixture();
-  assert.deepEqual(await check(work), { ok: true, repo: { repoKey: KEY, branch: "main", head } });
+  assert.deepEqual(await check(work), { ok: true, repo: { repoKey: KEY, branch: "main", head, paseoJson: NO_CONFIG } });
 });
 
 test("ssh and https forms of one remote give one key", async () => {
@@ -96,7 +99,7 @@ test("a branch with a slash and a dot, tracking another name, reports the remote
   git(work, "checkout", "-q", "-b", "feat/v1.0");
   git(work, "push", "-q", "-u", "origin", "feat/v1.0:team/v1.0");
   const safety = await check(work);
-  assert.deepEqual(safety, { ok: true, repo: { repoKey: KEY, branch: "team/v1.0", head } });
+  assert.deepEqual(safety, { ok: true, repo: { repoKey: KEY, branch: "team/v1.0", head, paseoJson: NO_CONFIG } });
 });
 
 test("a dirty tree is refused: modified, staged and deleted", async () => {
@@ -387,5 +390,107 @@ test("when branch.<name>.remote is set twice, the last value is the upstream, as
   git(work, "config", `url.${second}.insteadOf`, "https://example.com/owner/other.git");
   git(work, "config", "--add", "branch.main.remote", "second");
   const safety = await check(work);
-  assert.deepEqual(safety, { ok: true, repo: { repoKey: "example.com/owner/other", branch: "main", head } });
+  assert.deepEqual(safety, { ok: true, repo: { repoKey: "example.com/owner/other", branch: "main", head, paseoJson: NO_CONFIG } });
+});
+
+// ---------------------------------------------------------------------------------------------
+// paseo.json at HEAD
+
+const SETUP = JSON.stringify({ worktree: { setup: ["make"] } });
+
+function repoOf(result: GitSafety) {
+  assert.ok(result.ok, JSON.stringify(result));
+  return result.repo;
+}
+
+/** Commits and pushes, then checks from `cwd`. */
+async function paseoJsonAfter(change: (work: string) => void, from = "", run: CommandRunner = runCommand) {
+  const { work } = fixture();
+  change(work);
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "--allow-empty", "-m", "change");
+  git(work, "push", "-q");
+  const result = await checkGitSafety({ run }, join(work, from), new AbortController().signal);
+  assert.ok(result.ok, JSON.stringify(result));
+  return result.repo.paseoJson;
+}
+
+const write = (text: string) => (work: string) => writeFileSync(join(work, "paseo.json"), text);
+
+test("paseo.json is read from the root of the commit, also from a subdirectory", async () => {
+  assert.deepEqual(await paseoJsonAfter(() => {}), { present: false, runs: null });
+  assert.deepEqual(await paseoJsonAfter(write("{}")), { present: true, runs: null });
+  const nested = (work: string) => {
+    write(SETUP)(work);
+    mkdirSync(join(work, "sub"));
+    writeFileSync(join(work, "sub", "paseo.json"), "{}");
+  };
+  assert.deepEqual(await paseoJsonAfter(nested, "sub"), { present: true, runs: "sets worktree.setup" });
+});
+
+test("an edit that git status does not see does not change what is read", async () => {
+  const { work } = fixture();
+  commit(work, "paseo.json", SETUP);
+  git(work, "push", "-q");
+  git(work, "update-index", "--skip-worktree", "paseo.json");
+  write("{}")(work);
+  assert.equal(repoOf(await check(work)).paseoJson.runs, "sets worktree.setup");
+});
+
+test("a replacement object does not change what is read", async () => {
+  const { work } = fixture();
+  commit(work, "paseo.json", SETUP);
+  git(work, "push", "-q");
+  writeFileSync(join(work, "..", "harmless"), "{}");
+  const harmless = git(work, "hash-object", "-w", "../harmless");
+  git(work, "replace", git(work, "rev-parse", "HEAD:paseo.json"), harmless);
+  assert.equal(repoOf(await check(work)).paseoJson.runs, "sets worktree.setup");
+});
+
+test("a symlink or a directory named paseo.json counts as running something", async () => {
+  const irregular = { present: true, runs: "is not a regular file" };
+  // The link's blob is its target, which parses as harmless JSON.
+  assert.deepEqual(await paseoJsonAfter((work) => symlinkSync("{}", join(work, "paseo.json"))), irregular);
+  const directory = (work: string) => {
+    mkdirSync(join(work, "paseo.json"));
+    writeFileSync(join(work, "paseo.json", "a"), "a");
+  };
+  assert.deepEqual(await paseoJsonAfter(directory), irregular);
+});
+
+test("a paseo.json that git cannot produce counts as running something", async () => {
+  for (const command of ["ls-tree", "cat-file"]) {
+    for (const fail of [true, false]) {
+      const broken: CommandRunner = async (program, args, options) => {
+        if (!args.includes(command)) return runCommand(program, args, options);
+        if (fail) throw new Error("timed out");
+        return { exitCode: 128, stdout: "", stderr: "" };
+      };
+      const found = await paseoJsonAfter(write("{}"), "", broken);
+      assert.deepEqual(found, { present: true, runs: "could not be read" }, command);
+    }
+  }
+});
+
+test("only what Paseo runs by itself counts, and what is not understood does", () => {
+  const harmless = [
+    {},
+    { scripts: { web: { type: "service", command: "serve" } } },
+    { worktree: { servicePorts: { portScript: "pick-port" }, teardownTimeoutMs: 5 } },
+    { worktree: { setup: "  ", teardown: [], terminals: [] } },
+    { worktree: { setup: ["", " "], teardown: null } },
+    { worktree: null },
+  ];
+  for (const config of harmless) assert.equal(whatRuns(JSON.stringify(config)), null, JSON.stringify(config));
+
+  for (const key of ["setup", "teardown"]) {
+    for (const value of ["make", ["", "make"], 1, {}]) {
+      assert.equal(whatRuns(JSON.stringify({ worktree: { [key]: value } })), `sets worktree.${key}`);
+    }
+  }
+  assert.equal(whatRuns('{"worktree":{"terminals":[{"command":"watch"}]}}'), "sets worktree.terminals");
+  assert.equal(whatRuns('{"worktree":{"setup":"a","teardown":"b"}}'), "sets worktree.setup and worktree.teardown");
+  for (const text of ["", "{", "// c\n{}", "\ufeff{}", "[]", "1", "null", '{"worktree":"make"}', '{"worktree":[]}']) {
+    assert.notEqual(whatRuns(text), null, JSON.stringify(text));
+  }
 });

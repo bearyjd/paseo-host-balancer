@@ -49,7 +49,11 @@ It does **not** start the agent. It returns `serverId` and `workspaceId`, and th
 
 A remote host is only picked when the working tree has no changes and no untracked files and HEAD is the tip of its pushed branch, checked with `git ls-remote`. The check runs again right before the remote workspace is made. The remote host fetches every branch of `origin` in its mapped checkout, one fetch at a time and pruning deleted branches, then makes a new worktree at that commit on a new `hb-...` branch. The tool never uses the existing checkout as the workspace.
 
-**Repository scripts run on the remote host.** As for any Paseo worktree, creating one runs the `worktree.setup` commands and terminals in the repository's `paseo.json`, and archiving it runs `worktree.teardown`. They run outside any agent's permission mode, and the file is whatever the pushed commit (or, at teardown, the worktree) holds. Only map a repository whose committers you trust with that host.
+**Repository scripts are refused unless you allow them.** As for any Paseo worktree, creating one runs the `worktree.setup` commands and `worktree.terminals` in the repository's `paseo.json`, and archiving it runs `worktree.teardown`. They run outside any agent's permission mode. A remote host is therefore skipped when `paseo.json` at the root of the commit sets any of these, unless that host's project map entry has `"allowScripts": true`. A `paseo.json` that cannot be read or parsed, or is not a regular file, counts as running something. Without `allowScripts` the start is also refused when the mapped checkout has a `paseo.json` and the commit has none (Paseo would copy it into the new worktree), or when the mapped path is below the top of its checkout. `scripts` entries do not run by themselves and are not counted. Which keys run was checked in Paseo 0.22.1 and 0.22.2.
+
+The check covers the commit the worktree is made at. Archiving runs the `worktree.teardown` of the file then in the worktree, which the agent may have changed. Only allow a repository whose committers you trust with that host.
+
+**The mapped checkout must be a clone of the same repository.** Before it fetches or creates anything on the chosen host, the plugin compares the first configured `origin` URL of the mapped checkout with the repository, in the same way as project keys. If they differ, the call fails and nothing falls back to another host. A dry run does not look at the remote checkout, so it can name a host that a real start then refuses.
 
 ## The `release_host` tool
 
@@ -78,9 +82,11 @@ Reading a remote host's load needs one background workspace there, titled `host-
 }
 ```
 
+To let a repository's `paseo.json` commands run on a host, add `"allowScripts": true` to that entry. It is off by default. See [the `pick_host` tool](#the-pick_host-tool).
+
 A host that is not in the map for a repository is not picked. The local host needs no entry; give it one only to say which tools it has.
 
-Project keys are repository URLs in any form (HTTPS, SSH or scp-like). Host keys are the labels of your connected hosts. Settings are read on every call, so no reload is needed.
+Project keys are repository URLs in any form (HTTPS, SSH or scp-like). An scp-like URL with an absolute path (`host:/path`) is not the same repository as `host:path`, and does not match the `ssh://` form either. Host keys are the labels of your connected hosts. Settings are read on every call, so no reload is needed.
 
 `values` also takes a `tuning` object. Defaults:
 
@@ -102,7 +108,6 @@ The cost of a host is `load1 / cpus + memoryWeight x memory used share + swapWei
 - Uncommitted work is not copied to a remote host.
 - Files marked `assume-unchanged` or `skip-worktree` are not seen as changes.
 - Anything that can write the repository's `.git/config` can make the plugin's `git` calls run commands as the daemon user, for example through `core.sshCommand`. Paseo's own git calls share much of this.
-- The mapped checkout's `origin` is not compared with the project map key. Point each entry at a clone of that repository.
 - Short, mostly single-threaded jobs may finish later on a remote host with slower cores. Raise `localPreference` if that matters more to you than spreading the work. See [docs/tuning.md](docs/tuning.md).
 
 ### Leftovers

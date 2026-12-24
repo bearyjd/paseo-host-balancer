@@ -1,6 +1,14 @@
 // Whether the caller's work can be reproduced on another host. Owned by builder "place".
 // Tests: tests/git-safety.test.ts, against real temporary repositories.
-import type { CommandResult, Deps, GitProblem, GitProblemCode, GitSafety } from "../shared/types.ts";
+import type {
+  CommandResult,
+  Deps,
+  GitProblem,
+  GitProblemCode,
+  GitSafety,
+  PushedRepo,
+} from "../shared/types.ts";
+import { whatRuns } from "./paseo-config.ts";
 import { normalizeRemoteUrl } from "./project-map.ts";
 
 const LOCAL_TIMEOUT_MS = 15_000;
@@ -66,6 +74,20 @@ export async function checkGitSafety(
   async function config(key: string): Promise<string[]> {
     const result = await git(["config", "-z", "--get-all", key]);
     return result?.exitCode === 0 ? result.stdout.split("\0").slice(0, -1) : [];
+  }
+
+  /** From the commit, not the working tree: that is what a remote worktree gets. */
+  async function paseoJson(head: string): Promise<PushedRepo["paseoJson"]> {
+    const unread = { present: true, runs: "could not be read" };
+    const real = "--no-replace-objects";
+    const listed = await git([real, "ls-tree", "--full-tree", "-z", head, "--", "paseo.json"]);
+    if (listed?.exitCode !== 0) return unread;
+    if (listed.stdout === "") return { present: false, runs: null };
+    // A symlink or a directory is not followed.
+    const blob = /^100(?:644|755) blob ([0-9a-f]+)\t/.exec(listed.stdout)?.[1];
+    if (blob === undefined) return { present: true, runs: "is not a regular file" };
+    const content = await git([real, "cat-file", "blob", blob]);
+    return content?.exitCode === 0 ? { present: true, runs: whatRuns(content.stdout) } : unread;
   }
 
   const inside = await git(["rev-parse", "--is-inside-work-tree"]);
@@ -152,6 +174,11 @@ export async function checkGitSafety(
   if (problems.length > 0 || head === null) return unsafe();
   return {
     ok: true,
-    repo: { repoKey, branch: upstream.merge.slice("refs/heads/".length), head },
+    repo: {
+      repoKey,
+      branch: upstream.merge.slice("refs/heads/".length),
+      head,
+      paseoJson: await paseoJson(head),
+    },
   };
 }
