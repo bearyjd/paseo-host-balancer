@@ -2,7 +2,7 @@
 
 A [Paseo](https://paseo.sh) plugin that picks which connected host a new agent should run on, by current load, and prepares a workspace there.
 
-**Status: version 1, not released.** Tested against Paseo 0.22.1 on two Linux hosts: see [the results](docs/RESULTS.md) for what passed, what did not and what was not tested, and [the prototype results](prototype/RESULTS.md) for what was learned first.
+**Status: 0.2.0, not released.** The live acceptance tests were last run on 0.1.0, against Paseo 0.22.1 on two Linux hosts. What changed since has been tested only against fake hosts. See [the results](docs/RESULTS.md) for what passed, what is still open and what was not tested, and [the prototype results](prototype/RESULTS.md) for what was learned first.
 
 Paseo plugins run unsandboxed as the daemon user. Read the code before installing one.
 
