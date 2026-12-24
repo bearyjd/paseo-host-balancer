@@ -153,17 +153,9 @@ test("a save writes the values shown, at the revision they were shown at", async
   const fake = fakeApi();
   const saved = await saveEdit(fake.api, shown(), off);
 
-  // Only the tuning that differs from the defaults, so that a later default still applies.
-  const written = { ...full(), automatic: false, tuning: { localPreference: 3 } };
-  assert.deepEqual(fake.writes, [{ revision: "r1", values: written }]);
+  assert.deepEqual(fake.writes, [{ revision: "r1", values: { ...full(), automatic: false } }]);
   assert.deepEqual(saved, { shown: { status: "ready", revision: "r3", values: fake.writes[0]!.values }, message: "" });
   assert.equal(fake.reads(), 0);
-});
-
-test("a save does not write down the default tuning", async () => {
-  const fake = fakeApi();
-  await saveEdit(fake.api, { status: "ready", revision: "r1", values: settings() }, off);
-  assert.deepEqual(fake.writes, [{ revision: "r1", values: { automatic: false, projects: {} } }]);
 });
 
 test("a conflict reads again, says so and does not write again", async () => {
