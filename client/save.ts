@@ -52,7 +52,7 @@ export async function saveEdit(api: SettingsApi, shown: Shown, edit: (values: Ba
     if (result.status === "saved") return { shown: ready(result.revision, result.values), message: "" };
     message =
       result.status === "conflict"
-        ? "The settings were changed elsewhere, so nothing was saved. This is how they are now."
+        ? "The settings were changed elsewhere, so nothing was saved."
         : `Nothing was saved: ${errorText(result.error)}`;
   } catch (error) {
     message = `It is not known whether this was saved: ${errorText(error)}`;

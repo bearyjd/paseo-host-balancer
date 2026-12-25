@@ -37,7 +37,7 @@ import type {
   StartRecord,
   StepReport,
 } from "../shared/types.ts";
-import { errorText, redact } from "../shared/redact.ts";
+import { errorText } from "../shared/redact.ts";
 import { releaseClient } from "./load.ts";
 import { normalizeRemoteUrl } from "./project-map.ts";
 import { systemClock } from "./system.ts";

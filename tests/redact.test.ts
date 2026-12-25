@@ -46,8 +46,16 @@ test("a quoted secret is not left bare by the cut", () => {
 });
 
 test("a lone quote in a message that was not cut hides nothing", () => {
-  const text = "SyntaxError: Unexpected token: ' at position 4 of paseo.json. Fix the file and retry.";
-  assert.equal(errorText(text), text);
+  for (const quote of ["'", '"']) {
+    const text = `SyntaxError: Unexpected token: ${quote} at position 4 of paseo.json. Fix the file and retry.`;
+    assert.equal(errorText(text), text);
+  }
+});
+
+test("a quoted secret in a text that somebody else cut is not shown", () => {
+  for (const text of ['closed: password="hunter2', "closed: token: 'hunter2 more", '{"passphrase": "hunter2 more']) {
+    assert.doesNotMatch(errorText(text), /hunter2|more/, text);
+  }
 });
 
 test("what a reader needs is kept", () => {

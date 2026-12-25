@@ -17,14 +17,17 @@ const RULES: [RegExp, string][] = [
     new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*)(?:(?:basic|bearer|token)\\s+)?("[^"]*"|'[^']*'|[^\\s&;"']+)`, "gi"),
     "$1[redacted]",
   ],
+  // A quoted value whose end was cut off, here or by a remote daemon. A quote before a space is
+  // taken for part of the message, as in "Unexpected token: ' at position 4".
+  [
+    new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*)(?:(?:basic|bearer|token)\\s+)?(?:"(?=\\S)[^"]*|'(?=\\S)[^']*)$`, "gi"),
+    "$1[redacted] ",
+  ],
   // Tokens known by their shape, with no name beside them.
   [/\b(?:gh[pousr]_|github_pat_|sk-)[A-Za-z0-9_-]{20,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[redacted]"],
 ];
 
 export const redact = (text: string) => RULES.reduce((out, [rule, to]) => out.replace(rule, to), text);
-
-/** The cut can take the closing quote of a value. Only then: elsewhere a lone quote is just part of a message. */
-const UNCLOSED = new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*)(?:(?:basic|bearer|token)\\s+)?(?:"[^"]*|'[^']*)$`, "i");
 
 /** The rules take time that grows with the square of the length, and a remote daemon writes some errors. */
 const MAX_ERROR = 4000;
@@ -33,6 +36,5 @@ const MAX_ERROR = 4000;
 export function errorText(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
   if (text.length <= MAX_ERROR) return redact(text);
-  const kept = redact(text.slice(0, MAX_ERROR).replace(/\S+$/, ""));
-  return `${kept.replace(UNCLOSED, "$1[redacted] ")}[cut]`;
+  return `${redact(text.slice(0, MAX_ERROR).replace(/\S+$/, ""))}[cut]`;
 }

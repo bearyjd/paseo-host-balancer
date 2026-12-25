@@ -156,6 +156,9 @@ test("the switch saves what was pressed, and is disabled while it saves", async 
   assert.equal(screen.writes[0]!.automatic, true);
   assert.equal(screen.toggle().value, true);
   assert.equal(screen.toggle().disabled, false);
+  screen.toggle().onValueChange(false);
+  await screen.later();
+  assert.equal(screen.writes[1]!.automatic, false);
 });
 
 test("a conflict is said, disarms a removal, and is gone after the next save", async () => {

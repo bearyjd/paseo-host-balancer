@@ -2,7 +2,7 @@
 // daemon for its projects and reads the local checkouts' git config. No disk is scanned and no
 // command runs on a remote host. Tests: tests/repos.test.ts
 import { z } from "zod";
-import { errorText, redact } from "../shared/redact.ts";
+import { errorText } from "../shared/redact.ts";
 import { repoUrl } from "../shared/repo-url.ts";
 import type { FoundRepos, RepoSuggestion } from "../shared/rpc.ts";
 import type { Deps, PaseoApi } from "../shared/types.ts";
@@ -80,8 +80,9 @@ export async function findRepos(deps: Deps): Promise<FoundRepos> {
         const name = labels[0] ?? serverId;
         const skip = (reason: string) => {
           // A reason can carry what the remote daemon said, such as its version.
-          const shown = redact(reason.slice(0, 1000)).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, " ");
-          skipped.push({ host: name, reason: shown.slice(0, MAX_REASON) });
+          // Characters that show nothing go first: one inside a word would hide a secret's name.
+          const clean = reason.replace(/\p{Cf}/gu, "").replace(/[\p{C}\p{Zl}\p{Zp}]/gu, " ");
+          skipped.push({ host: name, reason: errorText(clean).slice(0, MAX_REASON) });
           return [];
         };
         const unusable = unusableHost(host, shared);

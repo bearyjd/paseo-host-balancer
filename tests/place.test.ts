@@ -950,6 +950,16 @@ test("a directory the host left behind is reported", async () => {
   assert.ok(lines.some((line) => line.startsWith("directory left behind") && line.includes("/trees/hb-1")));
 });
 
+test("what a host says about a directory it left behind is kept short", async () => {
+  const long = "/trees x ".repeat(2000);
+  const h = harness({
+    verifyLines: [],
+    archive: () => ({ archivedAt: "now", error: null, directoryLeftBehind: { path: long, reason: long } }),
+  });
+  const [left] = failed(await placeRemote(h.deps, input, signal())).cleanup.leftBehind!;
+  assert.ok(left!.path.length < 4100 && left!.reason.length < 4100);
+});
+
 test("a secret in why a directory was left behind is in neither the report nor the log", async () => {
   const lines: string[] = [];
   const h = harness({

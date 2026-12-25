@@ -274,7 +274,7 @@ test("a list too long to check is refused whole", async () => {
 });
 
 test("a reason that repeats what a remote daemon said is kept short", async () => {
-  const version = `0.1.0-${"x".repeat(5000)}`;
+  const version = `0.1.0 ${"x ".repeat(5000)}`;
   const { reasons } = await found({ hosts: [{ serverId: "srv-old", label: "old", version }] });
 
   assert.match(reasons.old!, /Paseo daemon is 0\.1\.0/);
@@ -282,9 +282,11 @@ test("a reason that repeats what a remote daemon said is kept short", async () =
 });
 
 test("a reason shows no secret and no characters that turn the text around", async () => {
-  const version = "0.1.0-\u202Epassword=hunter2\nx";
-  const { reasons } = await found({ hosts: [{ serverId: "srv-old", label: "old", version }] });
-  assert.match(reasons.old!, /0\.1\.0- password=\[redacted\] x/);
+  const of = async (version: string) =>
+    (await found({ hosts: [{ serverId: "srv-old", label: "old", version }] })).reasons.old!;
+  assert.match(await of("0.1.0-\u202Epass\u200Bword=hunter2\nx"), /0\.1\.0-password=\[redacted\] x/);
+  assert.doesNotMatch(await of(`0.1.0 password="hunter2 ${"x ".repeat(3000)}"`), /hunter2/);
+  assert.doesNotMatch(await of(`0.1.0 https://me:hunter2${"x".repeat(5000)}@h`), /hunter2/);
 });
 
 test("hosts that may not take work are skipped with a reason, and not connected to", async () => {
