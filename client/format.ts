@@ -1,6 +1,6 @@
 // What the panel shows, as plain functions so that they can be tested without an app.
 // Tests: tests/format.test.ts
-import type { FleetHost, HostRow, Overview } from "../shared/rpc.ts";
+import { OLD_MS, type FleetHost, type HostRow, type Overview } from "../shared/rpc.ts";
 
 const gb = (mb: number) => (mb / 1024).toFixed(1);
 
@@ -73,9 +73,6 @@ export function ago(ms: number): string {
   const minutes = Math.floor(seconds / 60);
   return minutes < 60 ? `${minutes} min ago` : `${Math.floor(minutes / 60)} h ago`;
 }
-
-/** A reading older than this is marked as old: the screen should have had a newer one by then. */
-export const OLD_MS = 30_000;
 
 /** The age of a host's reading. sinceMs: since the answer arrived, by this device's own clock. */
 export function readingAge(host: Pick<FleetHost, "ageMs">, sinceMs: number): { text: string; old: boolean } | null {

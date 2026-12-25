@@ -231,8 +231,11 @@ export const runRemoteCommand: RemoteCommandRunner = async (api, workspaceId, co
 };
 
 const probeLocks = new Map<string, Promise<void>>();
+/** Calls holding or waiting for a host's lock. */
+const queued = new Map<string, number>();
 
-async function findOrCreateProbe(api: PaseoApi, path: MappedPath, signal: AbortSignal): Promise<string> {
+/** The marked workspace, or null when the whole list has none. Creates nothing. */
+async function findProbe(api: PaseoApi, signal: AbortSignal): Promise<string | null> {
   let cursor: string | undefined;
   for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
     signal.throwIfAborted();
@@ -250,6 +253,12 @@ async function findOrCreateProbe(api: PaseoApi, path: MappedPath, signal: AbortS
   }
   // An unfinished search must not end in a second probe workspace.
   if (cursor) throw new Error("too many workspaces to search for the probe workspace");
+  return null;
+}
+
+async function findOrCreateProbe(api: PaseoApi, path: MappedPath, signal: AbortSignal): Promise<string> {
+  const found = await findProbe(api, signal);
+  if (found !== null) return found;
   signal.throwIfAborted();
   const created = await api.workspaces.create({
     source: { kind: "directory", path },
@@ -270,11 +279,23 @@ async function findOrCreateProbe(api: PaseoApi, path: MappedPath, signal: AbortS
  */
 export const ensureProbeWorkspace: ProbeWorkspaceProvider = async (api, serverId, path, signal) => {
   signal.throwIfAborted();
-  // One at a time for each host. Each caller uses its own client and signal.
+  // While others are queued, a workspace that is there is found without queueing: the Hosts screen
+  // looks every few seconds, and a start must not spend its deadline waiting behind it.
+  if (queued.has(serverId)) {
+    const existing = await findProbe(api, signal);
+    if (existing !== null) return existing;
+  }
+  // One at a time for each host, so that two cannot create one. Each caller uses its own client and signal.
   const previous = probeLocks.get(serverId) ?? Promise.resolve();
   const work = previous.then(() => findOrCreateProbe(api, path, signal));
   const settled = work.then(ignore, ignore);
   probeLocks.set(serverId, settled);
+  queued.set(serverId, (queued.get(serverId) ?? 0) + 1);
+  void settled.then(() => {
+    const left = queued.get(serverId)! - 1;
+    if (left > 0) queued.set(serverId, left);
+    else queued.delete(serverId);
+  });
   try {
     return await unlessAborted(work, signal);
   } catch (error) {

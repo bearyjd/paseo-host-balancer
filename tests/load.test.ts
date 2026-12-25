@@ -164,6 +164,18 @@ const remote = (host: ReturnType<typeof fakeHost>, clock: Clock, signal = new Ab
 
 // --- parseLoad ---------------------------------------------------------------------------------
 
+test("a lookup of the probe workspace that is there does not queue behind another one", async () => {
+  const id = newId();
+  const marked = [[{ id: "probe", metadata: { [PROBE_METADATA_KEY]: 1 } }]];
+  const slow = fakeHost({ pages: marked, hang: ["list"] });
+  const quick = fakeHost({ pages: marked });
+  const signal = new AbortController().signal;
+  const first = ensureProbeWorkspace(slow.api, id, path, signal);
+  assert.equal(await ensureProbeWorkspace(quick.api, id, path, signal), "probe");
+  slow.open();
+  assert.equal(await first, "probe");
+});
+
 test("parseLoad returns megabytes and the CPU pressure", () => {
   assert.deepEqual(parseLoad(["noise", ...OUTPUT, ""]), LOAD);
 });

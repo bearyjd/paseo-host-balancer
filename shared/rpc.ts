@@ -115,6 +115,9 @@ export const findReposRpc = defineRpc({
 });
 export type FoundRepos = z.infer<typeof findReposRpc.output>;
 
+/** A reading older than this is old: there should have been a newer one by then. */
+export const OLD_MS = 30_000;
+
 export const fleetHostSchema = z.object({
   /** Null for a registered host that has never connected. */
   serverId: z.string().nullable(),

@@ -1,10 +1,13 @@
 // The sidebar screen and its server half: the real monitor, load probe and formatting against fake
 // hosts, and the real screen transpiled and run with just enough of React and fake timers.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import ts from "typescript";
 import * as format from "../client/format.ts";
+import contributeServer from "../index.server.ts";
 import { createFleetMonitor, REREAD_MS, RETRY_MS } from "../server/fleet.ts";
 import { ensureProbeWorkspace, parseLoad, runRemoteCommand } from "../server/load.ts";
 import { createRecentPlacements } from "../server/recent.ts";
@@ -35,7 +38,7 @@ interface HostSpec {
   hang?: boolean;
   refuse?: string;
   agents?: ReturnType<typeof agentsOf> | "fail" | "hang";
-  moreAgents?: boolean;
+  moreAgents?: unknown;
 }
 
 let runs = 0;
@@ -51,7 +54,7 @@ function hosts(specs: Record<string, HostSpec>, options: { localAvailableKb?: nu
     made.listed.push(input);
     if (spec.agents === "fail") throw new Error("no");
     if (spec.agents === "hang") return new Promise<never>(() => {});
-    return { entries: spec.agents ?? [], pageInfo: { hasMore: !!spec.moreAgents, nextCursor: null } };
+    return { entries: spec.agents ?? [], pageInfo: { hasMore: spec.moreAgents ?? false, nextCursor: null } };
   };
   const local: HostSpec = { agents: agentsOf("running", "idle") };
   const workspaces = new Map<string, object[]>();
@@ -323,6 +326,56 @@ test("a host listing that is given up on is waited for again, not repeated", asy
   fake.deps.paseo.hosts.list = () => ((lists += 1), new Promise(() => {}));
   for (let i = 0; i < 3; i += 1) assert.equal((await fake.monitor.read(fake.deps)).ok, false);
   assert.equal(lists, 1);
+});
+
+test("a count of the wrong type from one host does not spoil the answer", async () => {
+  const fake = hosts({ far: { agents: agentsOf("running"), moreAgents: "yes" } });
+  assert.deepEqual(named(await fake.read(), "far").agents, { running: 1, more: false });
+});
+
+test("no more agents than one page are counted", async () => {
+  const fake = hosts({ far: { agents: agentsOf(...Array<string>(250).fill("running")) } });
+  assert.deepEqual(named(await fake.read(), "far").agents, { running: 200, more: true });
+});
+
+test("a host that drops off the list while it is read is not probed twice", async () => {
+  const fake = hosts({ far: { hang: true } });
+  fake.deps.settings.read = async () => ({
+    status: "ready",
+    values: createSettingsSchema().parse({
+      projects: { "https://example.com/o/r.git": { far: { path: "/srv/r" } } },
+      tuning: { probeDeadlineMs: 60_000 },
+    }),
+  });
+  await fake.read();
+  const far = fake.specs.far!;
+  delete fake.specs.far;
+  await fake.read();
+  fake.specs.far = far;
+  await fake.read();
+  assert.equal(fake.made.terminals, 1);
+});
+
+test("an old load has no cost", async () => {
+  const fake = hosts({ far: {} });
+  await fake.read();
+  fake.specs.far!.hang = true;
+  fake.clock.advance(3_600_000);
+  const far = named(await fake.read(), "far");
+  assert.equal(far.load?.load1, 2);
+  assert.equal(far.cost, null);
+});
+
+test("a local agent count that arrives late is not shown beside a newer load", async () => {
+  const fake = hosts({});
+  let answer: (value: unknown) => void = () => {};
+  fake.deps.paseo.agents.list = () => new Promise((resolve) => (answer = resolve));
+  let rows = await fake.read();
+  while (rows[0]!.checking) rows = await fake.read();
+  fake.clock.advance(REREAD_MS);
+  const reading = fake.read();
+  answer({ entries: agentsOf("running"), pageInfo: { hasMore: false } });
+  assert.equal(named(await reading, "desk").agents, null);
 });
 
 test("more agents than one page are said to be more", async () => {
@@ -640,4 +693,58 @@ test("the sidebar row opens the screen and shows when it is open", () => {
   assert.equal(row.props.active, false);
   assert.equal(screen.exports.HostsRow({ currentScreen: { screenId: "hosts" } }).props.active, true);
   screen.close();
+});
+
+// ---------------------------------------------------------------------------------------------
+// What the plugin registers, and takes back
+
+test("a stopping plugin stops the screen's reads", async () => {
+  const home = mkdtempSync(join(tmpdir(), "hb-"));
+  const before = process.env.PASEO_HOME;
+  process.env.PASEO_HOME = home;
+  try {
+    const handlers = new Map<unknown, (input: object, context: object) => Promise<rpc.Fleet>>();
+    const cleanup = contributeServer({
+      registerSettings: () => ({ read: async () => ({ status: "ready", values: createSettingsSchema().parse({}) }) }),
+      addHook: () => {},
+      handle: (contract: unknown, handler: any) => void handlers.set(contract, handler),
+    } as any) as () => void;
+    cleanup();
+    const answer = await handlers.get(rpc.fleetRpc)!({}, { paseo: {} });
+    assert.deepEqual(answer, { ok: false, error: "the plugin is stopping" });
+  } finally {
+    if (before === undefined) delete process.env.PASEO_HOME;
+    else process.env.PASEO_HOME = before;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("the screen and its sidebar row are registered, and removed with the plugin", () => {
+  const source = readFileSync(new URL("../index.client.tsx", import.meta.url), "utf8");
+  const { outputText: entry } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  });
+  const exports: any = {};
+  const modules: Record<string, unknown> = {
+    "./client/HostsScreen.tsx": { HostsRow: "row", HostsScreen: "screen", SCREEN_ID: "hosts" },
+    "./client/BalancerPanel.tsx": {},
+    "./client/SetupScreen.tsx": {},
+  };
+  new Function("require", "exports", entry)((name: string) => modules[name], exports);
+  const live = new Map<string, any>();
+  const add = (kind: string) => (contribution: object) => {
+    live.set(kind, contribution);
+    return () => void live.delete(kind);
+  };
+  const cleanup = exports.default({
+    addWorkspacePanel: add("panel"),
+    addCommandCenterItem: add("command"),
+    addSettingsScreen: add("settings"),
+    addScreen: add("screen"),
+    addSidebarHeaderItem: add("row"),
+  });
+  assert.deepEqual([live.get("screen").id, live.get("screen").Component], ["hosts", "screen"]);
+  assert.deepEqual([live.get("row").id, live.get("row").Component], ["hosts", "row"]);
+  cleanup();
+  assert.equal(live.size, 0);
 });

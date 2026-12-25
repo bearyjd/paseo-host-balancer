@@ -10,6 +10,7 @@ import { LIST_HOSTS_TIMEOUT_MS, type PickDeps } from "./pick-host.ts";
 import { bounded } from "./place.ts";
 import { canArchiveSafely, knownHosts, probeTargets, unusableHost } from "./project-map.ts";
 import { costOf } from "./score.ts";
+import { OLD_MS } from "../shared/rpc.ts";
 
 type FleetDeps = PickDeps & Pick<Deps, "paseo">;
 
@@ -51,7 +52,8 @@ async function countRunning(api: PaseoApi): Promise<Agents> {
     page: { limit: AGENT_PAGE },
   });
   const running = entries.filter((entry) => entry.agent.status === "running").length;
-  return { running: Math.min(running, AGENT_PAGE), more: pageInfo.hasMore || running > AGENT_PAGE };
+  // The reply is not validated on the way here, and one wrong type would refuse the whole answer.
+  return { running: Math.min(running, AGENT_PAGE), more: pageInfo.hasMore === true || running > AGENT_PAGE };
 }
 
 /** A host as listed: what to read it with, or why it is not read. */
@@ -114,9 +116,13 @@ export function createFleetMonitor(options: { waitMs?: number } = {}) {
     return state;
   }
 
-  /** The daemon's own list cannot be cancelled, so one that hangs is waited for again, not repeated. */
-  function countLocal(deps: FleetDeps): Promise<Agents> {
-    localCount ??= countRunning(deps.paseo).finally(() => void (localCount = null));
+  /**
+   * The daemon's own list cannot be cancelled, so while one that was given up on is out, no other is
+   * asked for. Its late answer is not shown: it is older than the load beside it.
+   */
+  function countLocal(deps: FleetDeps): Promise<Agents | null> {
+    if (localCount) return Promise.resolve(null);
+    localCount = countRunning(deps.paseo).finally(() => void (localCount = null));
     return localCount;
   }
 
@@ -198,11 +204,12 @@ export function createFleetMonitor(options: { waitMs?: number } = {}) {
         const error = host.unread ?? state?.error ?? null;
         const recent = deps.recent.count(host.serverId, tuning.recentWindowMs);
         const low =
-          load && !error && load.memAvailableMb < tuning.minAvailableMb
+          load && !error && now - state!.loadAt <= OLD_MS && load.memAvailableMb < tuning.minAvailableMb
             ? `${load.memAvailableMb} MB available, under the ${tuning.minAvailableMb} MB limit`
             : null;
         // A setting can be large enough to overflow, and the answer's schema refuses Infinity.
-        const cost = load && !error ? costOf(load, recent, tuning) : null;
+        const current = load && !error && now - state!.loadAt <= OLD_MS;
+        const cost = current ? costOf(load, recent, tuning) : null;
         const unused = [host.unused, low].filter(Boolean).join("; ");
         return {
           serverId: host.serverId.slice(0, MAX_TEXT),
