@@ -24,7 +24,11 @@ const AGENT_PAGE = 200;
 /** Text from a remote daemon that reaches the screen is cut here. */
 const MAX_TEXT = 300;
 
-const cut = (text: string) => (text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}[cut]` : text);
+/** For any text another daemon had a say in: redacted, then cut. */
+function shown(text: string): string {
+  const clean = errorText(text);
+  return clean.length > MAX_TEXT ? `${clean.slice(0, MAX_TEXT)}[cut]` : clean;
+}
 
 type Agents = NonNullable<FleetHost["agents"]>;
 
@@ -80,7 +84,8 @@ function listed(directory: HostDirectory, projects: Parameters<typeof probeTarge
     }
     hosts.push({
       serverId: host.serverId,
-      name: host.labels[0] ?? host.serverId,
+      // Two hosts may share a label, and are told apart by another.
+      name: host.labels.find((label) => !shared(label)) ?? host.labels[0] ?? host.serverId,
       isLocal: false,
       path,
       unread,
@@ -95,6 +100,7 @@ export function createFleetMonitor(options: { waitMs?: number } = {}) {
   const states = new Map<string, HostState>();
   const stopped = new AbortController();
   let listing: Promise<HostDirectory> | null = null;
+  let localCount: Promise<Agents> | null = null;
 
   function stateOf(serverId: string): HostState {
     let state = states.get(serverId);
@@ -105,31 +111,43 @@ export function createFleetMonitor(options: { waitMs?: number } = {}) {
     return state;
   }
 
+  /** The daemon's own list cannot be cancelled, so one that hangs is waited for again, not repeated. */
+  function countLocal(deps: FleetDeps): Promise<Agents> {
+    localCount ??= countRunning(deps.paseo).finally(() => void (localCount = null));
+    return localCount;
+  }
+
   async function probe(deps: FleetDeps, host: Listed, state: HostState, deadlineMs: number): Promise<void> {
     const signal = stopped.signal;
     let agents: Agents | null = null;
+    // Kept as soon as it is read: counting the agents may take long, and the load is no newer for it.
+    const keep = (load: HostLoad) => {
+      state.load = load;
+      state.loadAt = deps.clock.now();
+      state.error = null;
+    };
     let reading: LoadReading;
     try {
       if (host.path === null) {
-        const counted = bounded(deps.clock, countRunning(deps.paseo), deadlineMs, signal).catch(() => null);
-        [reading, agents] = await Promise.all([readLocalLoad(deps, { signal, deadlineMs }), counted]);
+        reading = await readLocalLoad(deps, { signal, deadlineMs });
+        if (reading.ok) {
+          keep(reading.load);
+          agents = await bounded(deps.clock, countLocal(deps), deadlineMs, signal).catch(() => null);
+        }
       } else {
         const target = { serverId: host.serverId, path: host.path };
-        const also = async (api: PaseoApi) => void (agents = await countRunning(api));
+        const also = async (api: PaseoApi, load: HostLoad) => {
+          keep(load);
+          agents = await countRunning(api);
+        };
         reading = await readRemoteLoad(deps, target, { signal, deadlineMs, also });
       }
     } catch (error) {
       reading = { ok: false, reason: errorText(error), ms: 0 };
     }
     state.endedAt = deps.clock.now();
-    if (reading.ok) {
-      state.load = reading.load;
-      state.loadAt = state.endedAt;
-      state.agents = agents;
-      state.error = null;
-    } else {
-      state.error = cut(reading.reason);
-    }
+    if (reading.ok) state.agents = agents;
+    else state.error = shown(reading.reason);
   }
 
   async function read(deps: FleetDeps): Promise<Fleet> {
@@ -176,16 +194,19 @@ export function createFleetMonitor(options: { waitMs?: number } = {}) {
           load && !error && load.memAvailableMb < tuning.minAvailableMb
             ? `${load.memAvailableMb} MB available, under the ${tuning.minAvailableMb} MB limit`
             : null;
+        // A setting can be large enough to overflow, and the answer's schema refuses Infinity.
+        const cost = load && !error ? costOf(load, recent, tuning) : null;
+        const unused = [host.unused, low].filter(Boolean).join("; ");
         return {
-          serverId: host.serverId,
-          name: cut(host.name),
+          serverId: host.serverId.slice(0, MAX_TEXT),
+          name: shown(host.name),
           isLocal: host.isLocal,
           load,
           ageMs: load ? Math.max(0, now - state!.loadAt) : null,
-          cost: load && !error ? costOf(load, recent, tuning) : null,
+          cost: cost !== null && Number.isFinite(cost) ? cost : null,
           recent,
-          unread: error,
-          unused: [host.unused, low].filter(Boolean).join("; ") || null,
+          unread: error === null ? null : shown(error),
+          unused: unused ? shown(unused) : null,
           checking: !!state?.flight,
           agents: state?.agents ?? null,
           placedAgoMs: deps.recent.ages(host.serverId),
@@ -194,7 +215,7 @@ export function createFleetMonitor(options: { waitMs?: number } = {}) {
       for (const label of unidentified) {
         rows.push({
           serverId: null,
-          name: cut(label || "unlabelled host"),
+          name: shown(label || "unlabelled host"),
           isLocal: false,
           load: null,
           ageMs: null,
@@ -210,7 +231,7 @@ export function createFleetMonitor(options: { waitMs?: number } = {}) {
       rows.sort((a, b) => Number(b.isLocal) - Number(a.isLocal) || a.name.localeCompare(b.name));
       return { ok: true, hosts: rows };
     } catch (error) {
-      return { ok: false, error: cut(errorText(error)) };
+      return { ok: false, error: shown(errorText(error)) };
     }
   }
 

@@ -229,10 +229,10 @@ test("one host reporting nonsense spoils only its own row", async () => {
   assert.equal(named(rows, "desk").load?.load1, 2);
 });
 
-test("impossible readings are refused, and impossible pressures left out", () => {
+test("free memory is never more than there is, and impossible pressures are left out", () => {
   const set = (key: string, value: string) => OUTPUT.map((l) => (l.startsWith(`HB1 ${key} `) ? `HB1 ${key} ${value}` : l));
-  assert.throws(() => parseLoad(set("MemAvailable", "99999999")), /more memory/);
-  assert.throws(() => parseLoad(set("SwapFree", "99999999")), /more swap/);
+  assert.equal(parseLoad(set("MemAvailable", "99999999")).memAvailableMb, 16384);
+  assert.equal(parseLoad(set("SwapFree", "99999999")).swapFreeMb, 0);
   assert.equal("cpuPressure" in parseLoad(set("cpuPressure", "101")), false);
 });
 
@@ -246,6 +246,64 @@ test("an agent count that fails or hangs keeps the load", async () => {
     assert.equal(named(rows, name).agents, null, name);
     assert.equal(named(rows, name).unread, null, name);
   }
+});
+
+test("the load is shown, with its own age, while the agents are still being counted", async () => {
+  const fake = hosts({ far: { agents: "hang" } });
+  fake.local.agents = "hang";
+  const rows = await fake.read();
+  for (const name of ["desk", "far"]) {
+    assert.equal(named(rows, name).load?.load1, 2, name);
+    assert.ok(named(rows, name).ageMs! >= 4000, `${name}: ${named(rows, name).ageMs}`);
+    assert.equal(named(rows, name).checking, true, name);
+  }
+});
+
+test("a local agent list that never answers is asked once, not once for each read", async () => {
+  const fake = hosts({});
+  fake.local.agents = "hang";
+  for (let i = 0; i < 4; i += 1) {
+    await fake.read();
+    fake.clock.advance(REREAD_MS);
+  }
+  assert.ok(fake.made.local > 1, "the load is still read");
+  assert.equal(fake.made.listed.length, 1);
+});
+
+test("what another daemon says about itself is redacted and cut before it is shown", async () => {
+  const version = `0.1.0 token=abc123 ${"x ".repeat(100_000)}`;
+  const fake = hosts({ old: { version } });
+  const old = named(await fake.read(), "old");
+  assert.doesNotMatch(old.unused!, /abc123/);
+  assert.ok(old.unused!.length < 400, String(old.unused!.length));
+});
+
+test("a cost that overflows is left out without spoiling the answer", async () => {
+  const fake = hosts({});
+  fake.deps.settings.read = async () => ({
+    status: "ready",
+    values: createSettingsSchema().parse({ tuning: { recentPlacementLoad: 1e308 } }),
+  });
+  fake.recent.record(fake.id("desk"));
+  fake.recent.record(fake.id("desk"));
+  assert.equal(named(await fake.read(), "desk").cost, null);
+});
+
+test("hosts that share a label are named by another", async () => {
+  const fake = hosts({ one: {}, two: {} });
+  const list = fake.deps.paseo.hosts.list;
+  fake.deps.paseo.hosts.list = async () => {
+    const directory = await list();
+    const also = directory.hosts.map((host: any) => ({ ...host, id: `${host.id}-b`, label: "lab" }));
+    return { ...directory, hosts: [...also, ...directory.hosts] };
+  };
+  assert.deepEqual((await fake.read()).map((row) => row.name), ["desk", "one", "two"]);
+});
+
+test("a placement that has grown older than an hour is no longer counted", () => {
+  const host = { agents: null, load: null, placedAgoMs: [3_599_000] };
+  assert.deepEqual(format.activityLines(host, 0), ["1 placement(s) in the last hour, the last 59 min ago"]);
+  assert.deepEqual(format.activityLines(host, 5000), ["No placements in the last hour"]);
 });
 
 test("more agents than one page are said to be more", async () => {
@@ -329,9 +387,14 @@ function openScreen(answer: () => Promise<rpc.Fleet>, compact = false) {
   let asked = 0;
   /** The app hides a screen one has left: it stays mounted and measures as nothing. */
   let hidden = false;
+  /** Set to hold the measure's answer back, as the app's own answers later. */
+  let held: (() => void)[] | null = null;
   const view = {
-    measureInWindow: (done: (x: number, y: number, w: number, h: number) => void) =>
-      done(0, 0, hidden ? 0 : 800, hidden ? 0 : 600),
+    measureInWindow: (done: (x: number, y: number, w: number, h: number) => void) => {
+      const answer = () => done(0, 0, hidden ? 0 : 800, hidden ? 0 : 600);
+      if (held) held.push(answer);
+      else answer();
+    },
   };
   const timers = new Map<number, { run: () => void; ms: number; every: boolean }>();
   let nextTimer = 0;
@@ -351,7 +414,7 @@ function openScreen(answer: () => Promise<rpc.Fleet>, compact = false) {
       if (!cells[i]) effects.push(() => (cells[i] = { cleanup: run() }));
     },
   };
-  const jsx = (type: unknown, props: object) => ({ type, props });
+  const jsx = (type: unknown, props: object, key?: string) => ({ type, props, key });
   const modules: Record<string, unknown> = {
     react,
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
@@ -398,7 +461,22 @@ function openScreen(answer: () => Promise<rpc.Fleet>, compact = false) {
     timers,
     asked: () => asked,
     hide: (value: boolean) => (hidden = value),
+    holdMeasure() {
+      held = [];
+      return () => held!.splice(0).forEach((answer) => answer());
+    },
     text: () => text(tree),
+    keys() {
+      const found: string[] = [];
+      const walk = (node: any) => {
+        if (Array.isArray(node)) return node.forEach(walk);
+        if (!node?.props) return;
+        if (node.key?.toString().startsWith("unconnected")) found.push(node.key);
+        walk(node.props.children);
+      };
+      walk(tree);
+      return found;
+    },
     settle: () => new Promise((resolve) => setImmediate(resolve)),
     /** The delays of the next questions waiting to be asked. */
     waiting: () => [...timers.values()].filter((t) => !t.every).map((t) => t.ms),
@@ -467,6 +545,28 @@ test("a screen the app has hidden asks nothing until it is on show again", async
   screen.hide(false);
   await screen.fire();
   assert.equal(screen.asked(), 2);
+  screen.close();
+});
+
+test("a screen closed while it is being measured asks nothing", async () => {
+  const fleet = await fleetOf();
+  const screen = openScreen(async () => fleet);
+  await screen.settle();
+  const answer = screen.holdMeasure();
+  await screen.fire();
+  screen.close();
+  answer();
+  await screen.settle();
+  assert.equal(screen.asked(), 1);
+});
+
+test("hosts that never connected are shown each on its own card", async () => {
+  const rows = await hosts({ unborn: { never: true } }).read();
+  const unborn = named(rows, "unborn");
+  const screen = openScreen(async () => ({ ok: true, hosts: [unborn, unborn] }));
+  await screen.settle();
+  const keys = screen.keys();
+  assert.equal(new Set(keys).size, 2, keys.join());
   screen.close();
 });
 

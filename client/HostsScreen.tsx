@@ -92,10 +92,11 @@ export function HostsScreen({ theme, layout }: PluginScreenProps) {
   };
 
   const since = seen ? now - seen.at : 0;
-  const hostCard = (host: FleetHost) => {
+  const hostCard = (host: FleetHost, index: number) => {
     const age = readingAge(host, since);
     return (
-      <View key={host.serverId ?? host.name} style={card} testID={`hb-fleet-${host.serverId ?? host.name}`}>
+      // Hosts that never connected have no id, and may have no label of their own.
+      <View key={host.serverId ?? `unconnected-${index}`} style={card} testID={`hb-fleet-${host.serverId ?? host.name}`}>
         <Text style={{ ...text, fontWeight: "600" }}>{hostTitle(host)}</Text>
         {host.unread ? <Text style={warning}>Cannot be read: {host.unread}</Text> : null}
         {!host.load && !host.unread ? <Text style={muted}>Reading...</Text> : null}

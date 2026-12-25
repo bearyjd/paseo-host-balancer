@@ -88,7 +88,9 @@ export function readingAge(host: Pick<FleetHost, "ageMs">, sinceMs: number): { t
 
 /** Running agents and recent placements. */
 export function activityLines(host: Pick<FleetHost, "agents" | "load" | "placedAgoMs">, sinceMs: number): string[] {
-  const { agents, placedAgoMs } = host;
+  const { agents } = host;
+  // The hour is counted from now, not from when the answer was made.
+  const placedAgoMs = host.placedAgoMs.filter((age) => age + Math.max(0, sinceMs) < 3_600_000);
   const lines: string[] = [];
   if (agents) lines.push(`Running agents: ${agents.running}${agents.more ? "+" : ""}`);
   else if (host.load) lines.push("Running agents: not known");

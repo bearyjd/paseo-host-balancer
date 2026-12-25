@@ -120,7 +120,7 @@ export async function releaseClient(api: PaseoApi, clock: Clock, deadlineAt: num
 
 /**
  * Reads the fixed load script's output, taken from /proc. Returns megabytes, not kilobytes.
- * Throws when a required value is missing, is not a number or is impossible. The pressures are optional.
+ * Throws when a required value is missing, is not a number or is too large. The pressures are optional.
  */
 export function parseLoad(lines: readonly string[]): HostLoad {
   const seen = new Map<string, number>();
@@ -148,8 +148,9 @@ export function parseLoad(lines: readonly string[]): HostLoad {
   // Either would turn the cost into Infinity or NaN.
   if (load.cpus < 1) throw new Error("load output has no CPUs");
   if (load.memTotalMb <= 0) throw new Error("load output has no memory");
-  if (load.memAvailableMb > load.memTotalMb) throw new Error("load output has more memory available than there is");
-  if (load.swapFreeMb > load.swapTotalMb) throw new Error("load output has more swap free than there is");
+  // More free than there is would count in a host's favour. Such a host is still read.
+  load.memAvailableMb = Math.min(load.memAvailableMb, load.memTotalMb);
+  load.swapFreeMb = Math.min(load.swapFreeMb, load.swapTotalMb);
   for (const key of ["cpuPressure", "memPressure", "ioPressure"] as const) {
     const pressure = seen.get(key);
     // A percentage: anything else is left out.
@@ -329,8 +330,11 @@ export async function readRemoteLoad(
   options: {
     signal: AbortSignal;
     deadlineMs: number;
-    /** More to read over the same connection, after the load. Its failure does not lose the load. */
-    also?: (api: PaseoApi) => Promise<void>;
+    /**
+     * Gets the load as soon as it is read, and may read more over the same connection.
+     * Its failure does not lose the load.
+     */
+    also?: (api: PaseoApi, load: HostLoad) => Promise<void>;
   },
 ): Promise<LoadReading> {
   const { clock, paseo } = deps;
@@ -358,7 +362,7 @@ export async function readRemoteLoad(
     if (exitCode !== 0) throw new Error(`the load script exited with ${exitCode}`);
     const load = parseLoad(lines);
     signal.throwIfAborted();
-    if (options.also) await unlessAborted(options.also(api), deadline.signal).catch(ignore);
+    if (options.also) await unlessAborted(options.also(api, load), deadline.signal).catch(ignore);
     signal.throwIfAborted();
     return { ok: true, load, ms: clock.now() - start };
   } catch (error) {
