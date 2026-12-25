@@ -274,8 +274,8 @@ test("what another daemon says about itself is redacted and cut before it is sho
   const version = `0.1.0 token=abc123 ${"x ".repeat(100_000)}`;
   const fake = hosts({ old: { version } });
   const old = named(await fake.read(), "old");
-  assert.doesNotMatch(old.unused!, /abc123/);
-  assert.ok(old.unused!.length < 400, String(old.unused!.length));
+  assert.doesNotMatch(old.unread!, /abc123/);
+  assert.ok(old.unread!.length < 400, String(old.unread!.length));
 });
 
 test("a cost that overflows is left out without spoiling the answer", async () => {
@@ -306,6 +306,25 @@ test("a placement that has grown older than an hour is no longer counted", () =>
   assert.deepEqual(format.activityLines(host, 5000), ["No placements in the last hour"]);
 });
 
+test("an agent count from an earlier read is not shown beside a newer load", async () => {
+  const fake = hosts({ far: { agents: agentsOf("running") } });
+  fake.local.agents = agentsOf("running");
+  await fake.read();
+  fake.specs.far!.agents = "hang";
+  fake.local.agents = "hang";
+  fake.clock.advance(REREAD_MS);
+  const rows = await fake.read();
+  for (const name of ["desk", "far"]) assert.equal(named(rows, name).agents, null, name);
+});
+
+test("a host listing that is given up on is waited for again, not repeated", async () => {
+  const fake = hosts({});
+  let lists = 0;
+  fake.deps.paseo.hosts.list = () => ((lists += 1), new Promise(() => {}));
+  for (let i = 0; i < 3; i += 1) assert.equal((await fake.monitor.read(fake.deps)).ok, false);
+  assert.equal(lists, 1);
+});
+
 test("more agents than one page are said to be more", async () => {
   const fake = hosts({ far: { agents: agentsOf("running"), moreAgents: true } });
   assert.deepEqual(named(await fake.read(), "far").agents, { running: 1, more: true });
@@ -322,12 +341,11 @@ test("hosts that cannot be read say why and are not connected to", async () => {
   assert.match(named(rows, "gone").unread!, /offline/);
   assert.match(named(rows, "bare").unread!, /no project map entry/);
   assert.match(named(rows, "unborn").unread!, /never connected/);
-  // Read, as the panel does, but no start goes there.
-  assert.equal(named(rows, "old").load?.load1, 2);
-  assert.match(named(rows, "old").unused!, /0\.21\.0/);
-  assert.equal(fake.made.clients, 1);
+  // Never read on a timer: it may not keep the mark the probe workspace is found by.
+  assert.match(named(rows, "old").unread!, /0\.21\.0/);
+  assert.equal(fake.made.clients, 0);
   // Never another host's readings in place of the missing ones.
-  for (const name of ["gone", "bare", "unborn"]) assert.equal(named(rows, name).load, null, name);
+  for (const name of ["gone", "bare", "unborn", "old"]) assert.equal(named(rows, name).load, null, name);
   assert.equal(fake.made.local, 1);
 });
 
@@ -385,6 +403,8 @@ function openScreen(answer: () => Promise<rpc.Fleet>, compact = false) {
   let effects: (() => void)[] = [];
   let tree: any;
   let asked = 0;
+  /** What the app's RPC function reaches; the app may hand the screen another. */
+  let current = answer;
   /** The app hides a screen one has left: it stays mounted and measures as nothing. */
   let hidden = false;
   /** Set to hold the measure's answer back, as the app's own answers later. */
@@ -399,7 +419,7 @@ function openScreen(answer: () => Promise<rpc.Fleet>, compact = false) {
   const timers = new Map<number, { run: () => void; ms: number; every: boolean }>();
   let nextTimer = 0;
   const react = {
-    useRef: () => (cells[cursor++] ??= { current: view }),
+    useRef: (initial: unknown) => (cells[cursor++] ??= { current: initial ?? view }),
     useState(initial: any) {
       const i = cursor++;
       if (!(i in cells)) cells[i] = typeof initial === "function" ? initial() : initial;
@@ -420,9 +440,12 @@ function openScreen(answer: () => Promise<rpc.Fleet>, compact = false) {
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "react-native": { Text: "Text", View: "View" },
     "@getpaseo/plugin/client": {
-      useRpc: () => () => {
-        asked += 1;
-        return answer();
+      useRpc: () => {
+        const mine = current;
+        return () => {
+          asked += 1;
+          return mine();
+        };
       },
     },
     "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView", SidebarRow: "SidebarRow" },
@@ -461,6 +484,10 @@ function openScreen(answer: () => Promise<rpc.Fleet>, compact = false) {
     timers,
     asked: () => asked,
     hide: (value: boolean) => (hidden = value),
+    reconnect(next: () => Promise<rpc.Fleet>) {
+      current = next;
+      render();
+    },
     holdMeasure() {
       held = [];
       return () => held!.splice(0).forEach((answer) => answer());
@@ -567,6 +594,15 @@ test("hosts that never connected are shown each on its own card", async () => {
   await screen.settle();
   const keys = screen.keys();
   assert.equal(new Set(keys).size, 2, keys.join());
+  screen.close();
+});
+
+test("the screen asks through the function the app last gave it", async () => {
+  const screen = openScreen(async () => ({ ok: false, error: "old" }));
+  await screen.settle();
+  screen.reconnect(async () => ({ ok: false, error: "new" }));
+  await screen.fire();
+  assert.match(screen.text(), /new/);
   screen.close();
 });
 

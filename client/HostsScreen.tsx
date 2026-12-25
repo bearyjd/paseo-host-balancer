@@ -34,6 +34,9 @@ export function HostsScreen({ theme, layout }: PluginScreenProps) {
   const [trouble, setTrouble] = useState("");
   const [now, setNow] = useState(Date.now);
   const root = useRef<View>(null);
+  // The loop below starts once and asks through whatever the app last gave.
+  const read = useRef(readFleet);
+  read.current = readFleet;
 
   useEffect(() => {
     let open = true;
@@ -42,7 +45,7 @@ export function HostsScreen({ theme, layout }: PluginScreenProps) {
     const ask = async () => {
       let delay = POLL_MS;
       try {
-        const fleet = await readFleet({});
+        const fleet = await read.current({});
         if (!open) return;
         if (fleet.ok) {
           setSeen({ hosts: fleet.hosts, at: Date.now() });

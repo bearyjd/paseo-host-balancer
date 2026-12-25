@@ -6,9 +6,9 @@ import { errorText } from "../shared/redact.ts";
 import type { Deps, HostDirectory, HostLoad, LoadReading, MappedPath, PaseoApi } from "../shared/types.ts";
 import type { Fleet, FleetHost } from "../shared/rpc.ts";
 import { readLocalLoad, readRemoteLoad } from "./load.ts";
-import { listHosts, type PickDeps } from "./pick-host.ts";
+import { LIST_HOSTS_TIMEOUT_MS, type PickDeps } from "./pick-host.ts";
 import { bounded } from "./place.ts";
-import { knownHosts, probeTargets, unusableHost } from "./project-map.ts";
+import { canArchiveSafely, knownHosts, probeTargets, unusableHost } from "./project-map.ts";
 import { costOf } from "./score.ts";
 
 type FleetDeps = PickDeps & Pick<Deps, "paseo">;
@@ -77,6 +77,9 @@ function listed(directory: HostDirectory, projects: Parameters<typeof probeTarge
     const unusable = unusableHost(host, shared)?.[1] ?? null;
     let unread: string | null = null;
     if (!host.online) unread = `the host is ${host.status}`;
+    // The probe workspace is found again by its metadata, which an older daemon is not known to keep:
+    // asking such a host every few seconds could make a workspace each time.
+    else if (!canArchiveSafely(host.version)) unread = unusable;
     else if (!path) {
       unread = host.labels.every(shared)
         ? (unusable ?? "the host has no label of its own")
@@ -124,6 +127,8 @@ export function createFleetMonitor(options: { waitMs?: number } = {}) {
     const keep = (load: HostLoad) => {
       state.load = load;
       state.loadAt = deps.clock.now();
+      // The count from the last read is not as new as this load.
+      state.agents = null;
       state.error = null;
     };
     let reading: LoadReading;
@@ -156,8 +161,10 @@ export function createFleetMonitor(options: { waitMs?: number } = {}) {
       const settings = await deps.settings.read();
       if (settings.status !== "ready") throw new Error(`the host balancer settings are invalid: ${settings.error}`);
       const { projects, tuning } = settings.values;
-      listing ??= listHosts(deps.clock, deps.paseo, stopped.signal).finally(() => void (listing = null));
-      const { hosts, unidentified } = listed(await listing, projects);
+      // Kept until the daemon answers, however long that is: giving up on it does not cancel it.
+      listing ??= deps.paseo.hosts.list().finally(() => void (listing = null));
+      const directory = await bounded(deps.clock, listing, LIST_HOSTS_TIMEOUT_MS, stopped.signal);
+      const { hosts, unidentified } = listed(directory, projects);
 
       // A host no longer listed is forgotten.
       for (const [serverId, state] of states) {
