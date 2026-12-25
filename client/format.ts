@@ -1,27 +1,33 @@
 // What the panel shows, as plain functions so that they can be tested without an app.
 // Tests: tests/format.test.ts
-import type { HostRow, Overview } from "../shared/rpc.ts";
+import type { FleetHost, HostRow, Overview } from "../shared/rpc.ts";
 
 const gb = (mb: number) => (mb / 1024).toFixed(1);
 
-export function hostTitle(row: HostRow): string {
+export function hostTitle(row: Pick<HostRow, "name" | "serverId" | "isLocal">): string {
   if (!row.isLocal) return row.name;
   // A host without a label is named by its id, which says nothing to a reader.
   return row.name === row.serverId ? "Local host" : `Local host (${row.name})`;
 }
 
 /** One line for each reading, in the units /proc gives them in. Empty when there is none. */
-export function loadLines(row: HostRow): string[] {
+export function loadLines(row: Pick<HostRow, "load" | "cost" | "recent">): string[] {
   const { load } = row;
   if (!load) return [];
+  // Pressure first: it says how long work waited, which load average does not.
+  const pressures = [
+    ["CPU", load.cpuPressure],
+    ["Memory", load.memPressure],
+    ["I/O", load.ioPressure],
+  ] as const;
   const lines = [
+    ...pressures.flatMap(([name, value]) => (value === undefined ? [] : [`${name} pressure ${value.toFixed(2)}%`])),
     `Load ${load.load1.toFixed(2)} on ${load.cpus} CPUs`,
     `Memory ${gb(load.memAvailableMb)} of ${gb(load.memTotalMb)} GB available`,
     load.swapTotalMb > 0
       ? `Swap ${gb(load.swapTotalMb - load.swapFreeMb)} of ${gb(load.swapTotalMb)} GB used`
       : "No swap",
   ];
-  if (load.cpuPressure !== undefined) lines.push(`CPU pressure ${load.cpuPressure.toFixed(2)}%`);
   if (row.cost !== null) {
     const recent = row.recent > 0 ? `, counting ${row.recent} recent start(s)` : "";
     lines.push(`Cost ${row.cost.toFixed(2)}${recent}`);
@@ -59,4 +65,38 @@ export function unknownStart(sendError: string | undefined): string {
     "The plugin has no record of this start, so its outcome is no longer known. " +
     `An agent may have been started: ${CHECK}`
   );
+}
+
+export function ago(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds} s ago`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? `${minutes} min ago` : `${Math.floor(minutes / 60)} h ago`;
+}
+
+/** A reading older than this is marked as old: the screen should have had a newer one by then. */
+export const OLD_MS = 30_000;
+
+/** The age of a host's reading. sinceMs: since the answer arrived, by this device's own clock. */
+export function readingAge(host: Pick<FleetHost, "ageMs">, sinceMs: number): { text: string; old: boolean } | null {
+  if (host.ageMs === null) return null;
+  const age = host.ageMs + Math.max(0, sinceMs);
+  return age > OLD_MS
+    ? { text: `Old reading, from ${ago(age)}`, old: true }
+    : { text: `Read ${ago(age)}`, old: false };
+}
+
+/** Running agents and recent placements. */
+export function activityLines(host: Pick<FleetHost, "agents" | "load" | "placedAgoMs">, sinceMs: number): string[] {
+  const { agents, placedAgoMs } = host;
+  const lines: string[] = [];
+  if (agents) lines.push(`Running agents: ${agents.running}${agents.more ? "+" : ""}`);
+  else if (host.load) lines.push("Running agents: not known");
+  const last = placedAgoMs[0];
+  lines.push(
+    last === undefined
+      ? "No placements in the last hour"
+      : `${placedAgoMs.length} placement(s) in the last hour, the last ${ago(last + Math.max(0, sinceMs))}`,
+  );
+  return lines;
 }

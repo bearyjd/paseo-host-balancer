@@ -1,5 +1,6 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { BalancerPanel } from "./client/BalancerPanel.tsx";
+import { HostsRow, HostsScreen, SCREEN_ID } from "./client/HostsScreen.tsx";
 import { SetupScreen } from "./client/SetupScreen.tsx";
 
 const PANEL_ID = "balancer";
@@ -26,7 +27,11 @@ export default function contribute(client: PluginClientContext) {
     icon: "Scale",
     Component: SetupScreen,
   });
+  const removeScreen = client.addScreen({ id: SCREEN_ID, title: "Hosts", Component: HostsScreen });
+  const removeRow = client.addSidebarHeaderItem({ id: SCREEN_ID, title: "Hosts", Component: HostsRow });
   return () => {
+    removeRow();
+    removeScreen();
     removeSetup();
     removeCommand();
     removePanel();

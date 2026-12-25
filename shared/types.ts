@@ -193,8 +193,10 @@ export interface HostLoad {
   memAvailableMb: number;
   swapTotalMb: number;
   swapFreeMb: number;
-  /** "some avg10" from /proc/pressure/cpu, when the host has it. Not scored yet. */
+  /** "some avg10" from /proc/pressure/{cpu,memory,io}, when the host has it. Not scored yet. */
   cpuPressure?: number;
+  memPressure?: number;
+  ioPressure?: number;
 }
 
 export type LoadReading =
@@ -247,6 +249,8 @@ export interface Choice {
 export interface RecentPlacements {
   /** Placements on this host younger than windowMs. */
   count(serverId: string, windowMs: number): number;
+  /** How long ago each placement kept for this host was made, newest first. At most an hour. */
+  ages(serverId: string): number[];
   /** Records one placement now. The returned function takes it back, once, if nothing started. */
   record(serverId: string): () => void;
 }

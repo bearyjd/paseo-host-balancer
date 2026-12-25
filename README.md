@@ -39,6 +39,16 @@ Off by default. With `"automatic": true` in the [settings](#setup), an agent tha
 - The instructions are given when an agent's session opens, so an open one keeps what it had until it is reopened. Settings are read each time.
 - Every rule for a remote host still applies: committed and pushed work, no scripts unless allowed, and the local host unless another is clearly less busy.
 
+## The Hosts screen
+
+"Hosts" in the app's sidebar opens a screen with every host side by side, without opening a workspace. For each host it shows CPU, memory and I/O pressure, load and CPU count, memory and swap, the cost, the number of running agents, and the placements this plugin made there in the last hour (kept in memory, so counted since the plugin started). The pressures are the `some avg10` of `/proc/pressure`, the share of the last 10 s in which some task waited; only the cost, not the pressures, decides a placement.
+
+The screen asks again 10 s after each answer (2 s while a host is still being read) and stops when it is closed or you go elsewhere in the app. The app only hides a screen you leave, so the screen measures itself and asks nothing while it has no size; that was checked in the web app, not on a phone. However many screens are open, the plugin has at most one read of a host under way, reads a host again after 8 s at the soonest, and waits 30 s after a failed read. Reading only uses what the load probe already uses, plus a request for the list of running agents; only its number is kept.
+
+A host that cannot be read says why. When a read fails, the last reading stays with its age, and any reading older than 30 s is marked as old. Reading a remote host needs a path there, so a host without a project map entry is listed but not read. The screen names no repository, so it does not say whether a particular one may go to a host; the workspace panel does that.
+
+Subscription usage is left out: the daemon can list it, and the app's own sidebar already shows it next to this screen.
+
 ## The app panel
 
 In a workspace, open the Command Center and choose "Start on best host", or open a "Host balancer" tab. It shows the load of the local host and of every connected host in the project map, which one a start would use now, and why any other may not be used.

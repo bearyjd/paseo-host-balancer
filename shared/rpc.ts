@@ -15,6 +15,8 @@ const loadSchema = z.object({
   swapTotalMb: z.number(),
   swapFreeMb: z.number(),
   cpuPressure: z.number().optional(),
+  memPressure: z.number().optional(),
+  ioPressure: z.number().optional(),
 });
 
 export const hostRowSchema = z.object({
@@ -112,3 +114,40 @@ export const findReposRpc = defineRpc({
   ]),
 });
 export type FoundRepos = z.infer<typeof findReposRpc.output>;
+
+export const fleetHostSchema = z.object({
+  /** Null for a registered host that has never connected. */
+  serverId: z.string().nullable(),
+  name: z.string(),
+  isLocal: z.boolean(),
+  /** The last load that could be read, also when a later read failed. */
+  load: loadSchema.nullable(),
+  /** How old that load was when this answer was made. */
+  ageMs: z.number().nullable(),
+  /** Null unless the latest read succeeded. */
+  cost: z.number().nullable(),
+  /** Recent placements counted into the cost. */
+  recent: z.number(),
+  /** Why the host is not read, or why the latest read failed. */
+  unread: z.string().nullable(),
+  /** Why no start would go there, whatever the repository. */
+  unused: z.string().nullable(),
+  /** A read is under way. */
+  checking: z.boolean(),
+  /** Agents running there at the last read. more: there are more than were counted. */
+  agents: z.object({ running: z.number(), more: z.boolean() }).nullable(),
+  /** Placements this plugin made there in the last hour, newest first, by age. */
+  placedAgoMs: z.array(z.number()),
+});
+export type FleetHost = z.infer<typeof fleetHostSchema>;
+
+/** Every host, for the sidebar screen. It names no repository, so it says nothing about one. */
+export const fleetRpc = defineRpc({
+  name: "fleet",
+  input: z.strictObject({}),
+  output: z.discriminatedUnion("ok", [
+    z.object({ ok: z.literal(true), hosts: z.array(fleetHostSchema) }),
+    z.object({ ok: z.literal(false), error: z.string() }),
+  ]),
+});
+export type Fleet = z.infer<typeof fleetRpc.output>;

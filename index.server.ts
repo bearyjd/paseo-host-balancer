@@ -1,5 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { createAutomatic } from "./server/automatic.ts";
+import { createFleetMonitor } from "./server/fleet.ts";
 import { ensureProbeWorkspace, runRemoteCommand } from "./server/load.ts";
 import { createOverviewJobs, createStartJobs } from "./server/panel.ts";
 import { createPickHostTool, createReleaseHostTool } from "./server/pick-host.ts";
@@ -8,7 +9,7 @@ import { createStartRecords, defaultRecordsDirectory } from "./server/records.ts
 import { createRecovery } from "./server/recover.ts";
 import { findRepos } from "./server/repos.ts";
 import { runCommand, systemClock } from "./server/system.ts";
-import { findReposRpc, overviewRpc, startRpc, startStatusRpc } from "./shared/rpc.ts";
+import { findReposRpc, fleetRpc, overviewRpc, startRpc, startStatusRpc } from "./shared/rpc.ts";
 import { createSettingsDefinition } from "./shared/settings.ts";
 
 export default function contribute(server: PluginServerContext) {
@@ -51,6 +52,12 @@ export default function contribute(server: PluginServerContext) {
     void recovery.start(paseo);
     return overviews.read({ ...deps, paseo }, input);
   });
+  // For the sidebar screen. It reads only, and only while somebody asks.
+  const fleet = createFleetMonitor();
+  server.handle(fleetRpc, (_, { paseo }) => {
+    void recovery.start(paseo);
+    return fleet.read({ ...deps, paseo });
+  });
   server.handle(startRpc, (input, { paseo }) => {
     void recovery.start(paseo);
     return jobs.start({ ...deps, paseo }, input);
@@ -65,5 +72,6 @@ export default function contribute(server: PluginServerContext) {
     recovery.stop();
     jobs.stop();
     overviews.stop();
+    fleet.stop();
   };
 }

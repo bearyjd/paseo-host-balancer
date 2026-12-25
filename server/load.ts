@@ -37,9 +37,10 @@ const LOAD_SCRIPT = [
   'echo "HB1 cpus $(getconf _NPROCESSORS_ONLN)"',
   'echo "HB1 load1 $(cut -d" " -f1 /proc/loadavg)"',
   `awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ { sub(":", "", $1); print "HB1", $1, $2 }' /proc/meminfo`,
-  "if [ -r /proc/pressure/cpu ]; then",
-  `  awk '$1 == "some" { sub("avg10=", "", $2); print "HB1 cpuPressure", $2 }' /proc/pressure/cpu 2>/dev/null`,
-  "fi",
+  "for r in cpu:cpuPressure memory:memPressure io:ioPressure; do",
+  '  [ -r "/proc/pressure/${r%:*}" ] || continue',
+  `  awk -v name="\${r#*:}" '$1 == "some" { sub("avg10=", "", $2); print "HB1", name, $2 }' "/proc/pressure/\${r%:*}" 2>/dev/null`,
+  "done",
   "true",
 ].join("\n");
 
@@ -119,7 +120,7 @@ export async function releaseClient(api: PaseoApi, clock: Clock, deadlineAt: num
 
 /**
  * Reads the fixed load script's output, taken from /proc. Returns megabytes, not kilobytes.
- * Throws when a required value is missing or is not a number. cpuPressure is optional.
+ * Throws when a required value is missing, is not a number or is impossible. The pressures are optional.
  */
 export function parseLoad(lines: readonly string[]): HostLoad {
   const seen = new Map<string, number>();
@@ -129,7 +130,10 @@ export function parseLoad(lines: readonly string[]): HostLoad {
   }
   const need = (key: string): number => {
     const value = seen.get(key);
-    if (value === undefined) throw new Error(`load output is missing ${key}, or it is not a number`);
+    // A long enough digit string reads as Infinity, which the RPC schema refuses for every host at once.
+    if (value === undefined || value > Number.MAX_SAFE_INTEGER) {
+      throw new Error(`load output is missing ${key}, or it is not a number`);
+    }
     return value;
   };
   const mb = (key: string): number => Math.round(need(key) / 1024);
@@ -144,8 +148,13 @@ export function parseLoad(lines: readonly string[]): HostLoad {
   // Either would turn the cost into Infinity or NaN.
   if (load.cpus < 1) throw new Error("load output has no CPUs");
   if (load.memTotalMb <= 0) throw new Error("load output has no memory");
-  const pressure = seen.get("cpuPressure");
-  if (pressure !== undefined) load.cpuPressure = pressure;
+  if (load.memAvailableMb > load.memTotalMb) throw new Error("load output has more memory available than there is");
+  if (load.swapFreeMb > load.swapTotalMb) throw new Error("load output has more swap free than there is");
+  for (const key of ["cpuPressure", "memPressure", "ioPressure"] as const) {
+    const pressure = seen.get(key);
+    // A percentage: anything else is left out.
+    if (pressure !== undefined && pressure <= 100) load[key] = pressure;
+  }
   return load;
 }
 
@@ -317,7 +326,12 @@ export async function readLocalLoad(
 export async function readRemoteLoad(
   deps: Deps,
   target: { serverId: string; path: MappedPath },
-  options: { signal: AbortSignal; deadlineMs: number },
+  options: {
+    signal: AbortSignal;
+    deadlineMs: number;
+    /** More to read over the same connection, after the load. Its failure does not lose the load. */
+    also?: (api: PaseoApi) => Promise<void>;
+  },
 ): Promise<LoadReading> {
   const { clock, paseo } = deps;
   const { signal, deadlineMs } = options;
@@ -343,6 +357,8 @@ export async function readRemoteLoad(
     );
     if (exitCode !== 0) throw new Error(`the load script exited with ${exitCode}`);
     const load = parseLoad(lines);
+    signal.throwIfAborted();
+    if (options.also) await unlessAborted(options.also(api), deadline.signal).catch(ignore);
     signal.throwIfAborted();
     return { ok: true, load, ms: clock.now() - start };
   } catch (error) {
