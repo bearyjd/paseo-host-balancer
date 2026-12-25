@@ -23,10 +23,10 @@ const row: HostRow = {
 
 test("a host's readings are shown in full", () => {
   assert.deepEqual(loadLines(row), [
+    "CPU pressure 3.00%",
     "Load 1.50 on 8 CPUs",
     "Memory 8.0 of 16.0 GB available",
     "Swap 3.0 of 4.0 GB used",
-    "CPU pressure 3.00%",
     "Cost 0.44, counting 1 recent start(s)",
   ]);
   assert.deepEqual(loadLines({ ...row, load: null }), []);

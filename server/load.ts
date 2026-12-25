@@ -37,9 +37,10 @@ const LOAD_SCRIPT = [
   'echo "HB1 cpus $(getconf _NPROCESSORS_ONLN)"',
   'echo "HB1 load1 $(cut -d" " -f1 /proc/loadavg)"',
   `awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ { sub(":", "", $1); print "HB1", $1, $2 }' /proc/meminfo`,
-  "if [ -r /proc/pressure/cpu ]; then",
-  `  awk '$1 == "some" { sub("avg10=", "", $2); print "HB1 cpuPressure", $2 }' /proc/pressure/cpu 2>/dev/null`,
-  "fi",
+  "for r in cpu:cpuPressure memory:memPressure io:ioPressure; do",
+  '  [ -r "/proc/pressure/${r%:*}" ] || continue',
+  `  awk -v name="\${r#*:}" '$1 == "some" { sub("avg10=", "", $2); print "HB1", name, $2 }' "/proc/pressure/\${r%:*}" 2>/dev/null`,
+  "done",
   "true",
 ].join("\n");
 
@@ -119,7 +120,7 @@ export async function releaseClient(api: PaseoApi, clock: Clock, deadlineAt: num
 
 /**
  * Reads the fixed load script's output, taken from /proc. Returns megabytes, not kilobytes.
- * Throws when a required value is missing or is not a number. cpuPressure is optional.
+ * Throws when a required value is missing, is not a number or is too large. The pressures are optional.
  */
 export function parseLoad(lines: readonly string[]): HostLoad {
   const seen = new Map<string, number>();
@@ -129,7 +130,10 @@ export function parseLoad(lines: readonly string[]): HostLoad {
   }
   const need = (key: string): number => {
     const value = seen.get(key);
-    if (value === undefined) throw new Error(`load output is missing ${key}, or it is not a number`);
+    // A long enough digit string reads as Infinity, which the RPC schema refuses for every host at once.
+    if (value === undefined || value > Number.MAX_SAFE_INTEGER) {
+      throw new Error(`load output is missing ${key}, or it is not a number`);
+    }
     return value;
   };
   const mb = (key: string): number => Math.round(need(key) / 1024);
@@ -144,8 +148,14 @@ export function parseLoad(lines: readonly string[]): HostLoad {
   // Either would turn the cost into Infinity or NaN.
   if (load.cpus < 1) throw new Error("load output has no CPUs");
   if (load.memTotalMb <= 0) throw new Error("load output has no memory");
-  const pressure = seen.get("cpuPressure");
-  if (pressure !== undefined) load.cpuPressure = pressure;
+  // More free than there is would count in a host's favour. Such a host is still read.
+  load.memAvailableMb = Math.min(load.memAvailableMb, load.memTotalMb);
+  load.swapFreeMb = Math.min(load.swapFreeMb, load.swapTotalMb);
+  for (const key of ["cpuPressure", "memPressure", "ioPressure"] as const) {
+    const pressure = seen.get(key);
+    // A percentage: anything else is left out.
+    if (pressure !== undefined && pressure <= 100) load[key] = pressure;
+  }
   return load;
 }
 
@@ -221,8 +231,11 @@ export const runRemoteCommand: RemoteCommandRunner = async (api, workspaceId, co
 };
 
 const probeLocks = new Map<string, Promise<void>>();
+/** Calls holding or waiting for a host's lock. */
+const queued = new Map<string, number>();
 
-async function findOrCreateProbe(api: PaseoApi, path: MappedPath, signal: AbortSignal): Promise<string> {
+/** The marked workspace, or null when the whole list has none. Creates nothing. */
+async function findProbe(api: PaseoApi, signal: AbortSignal): Promise<string | null> {
   let cursor: string | undefined;
   for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
     signal.throwIfAborted();
@@ -240,6 +253,12 @@ async function findOrCreateProbe(api: PaseoApi, path: MappedPath, signal: AbortS
   }
   // An unfinished search must not end in a second probe workspace.
   if (cursor) throw new Error("too many workspaces to search for the probe workspace");
+  return null;
+}
+
+async function findOrCreateProbe(api: PaseoApi, path: MappedPath, signal: AbortSignal): Promise<string> {
+  const found = await findProbe(api, signal);
+  if (found !== null) return found;
   signal.throwIfAborted();
   const created = await api.workspaces.create({
     source: { kind: "directory", path },
@@ -260,11 +279,23 @@ async function findOrCreateProbe(api: PaseoApi, path: MappedPath, signal: AbortS
  */
 export const ensureProbeWorkspace: ProbeWorkspaceProvider = async (api, serverId, path, signal) => {
   signal.throwIfAborted();
-  // One at a time for each host. Each caller uses its own client and signal.
+  // While others are queued, a workspace that is there is found without queueing: the Hosts screen
+  // looks every few seconds, and a start must not spend its deadline waiting behind it.
+  if (queued.has(serverId)) {
+    const existing = await findProbe(api, signal);
+    if (existing !== null) return existing;
+  }
+  // One at a time for each host, so that two cannot create one. Each caller uses its own client and signal.
   const previous = probeLocks.get(serverId) ?? Promise.resolve();
   const work = previous.then(() => findOrCreateProbe(api, path, signal));
   const settled = work.then(ignore, ignore);
   probeLocks.set(serverId, settled);
+  queued.set(serverId, (queued.get(serverId) ?? 0) + 1);
+  void settled.then(() => {
+    const left = queued.get(serverId)! - 1;
+    if (left > 0) queued.set(serverId, left);
+    else queued.delete(serverId);
+  });
   try {
     return await unlessAborted(work, signal);
   } catch (error) {
@@ -317,7 +348,15 @@ export async function readLocalLoad(
 export async function readRemoteLoad(
   deps: Deps,
   target: { serverId: string; path: MappedPath },
-  options: { signal: AbortSignal; deadlineMs: number },
+  options: {
+    signal: AbortSignal;
+    deadlineMs: number;
+    /**
+     * Gets the load as soon as it is read, and may read more over the same connection.
+     * Its failure does not lose the load.
+     */
+    also?: (api: PaseoApi, load: HostLoad) => Promise<void>;
+  },
 ): Promise<LoadReading> {
   const { clock, paseo } = deps;
   const { signal, deadlineMs } = options;
@@ -343,6 +382,8 @@ export async function readRemoteLoad(
     );
     if (exitCode !== 0) throw new Error(`the load script exited with ${exitCode}`);
     const load = parseLoad(lines);
+    signal.throwIfAborted();
+    if (options.also) await unlessAborted(options.also(api, load), deadline.signal).catch(ignore);
     signal.throwIfAborted();
     return { ok: true, load, ms: clock.now() - start };
   } catch (error) {

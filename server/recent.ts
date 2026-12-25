@@ -19,6 +19,13 @@ export function createRecentPlacements(clock: Clock): RecentPlacements {
       }
       return found;
     },
+    ages(serverId) {
+      const now = clock.now();
+      return [...placements]
+        .filter((placement) => placement.serverId === serverId && now - placement.at < MAX_RECENT_WINDOW_MS)
+        .map((placement) => now - placement.at)
+        .sort((a, b) => a - b);
+    },
     record(serverId) {
       const now = clock.now();
       for (const placement of placements) {
