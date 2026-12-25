@@ -193,6 +193,10 @@ test("settings that are invalid or cannot be read are said, without secrets, and
   await screen.press("Refresh");
   assert.match(screen.text("hb-setup-message"), /could not be read: closed, password=\[redacted\]/);
   assert.equal(screen.toggle(), undefined);
+  lost = false;
+  await screen.press("Refresh");
+  assert.equal(screen.text("hb-setup-message"), "");
+  assert.ok(screen.toggle());
 });
 
 test("a search that fails is said, without secrets", async () => {

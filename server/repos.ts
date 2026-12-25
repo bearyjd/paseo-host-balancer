@@ -80,7 +80,7 @@ export async function findRepos(deps: Deps): Promise<FoundRepos> {
         const name = labels[0] ?? serverId;
         const skip = (reason: string) => {
           // A reason can carry what the remote daemon said, such as its version.
-          // Characters that show nothing go first: one inside a word would hide a secret's name.
+          // Format characters go first: a zero-width one inside a word would hide a secret's name.
           const clean = reason.replace(/\p{Cf}/gu, "").replace(/[\p{C}\p{Zl}\p{Zp}]/gu, " ");
           skipped.push({ host: name, reason: errorText(clean).slice(0, MAX_REASON) });
           return [];

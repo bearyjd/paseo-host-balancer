@@ -12,16 +12,11 @@ const RULES: [RegExp, string][] = [
   // A whole query or fragment: Paseo puts passwords, keys and pairing offers there.
   [/\b([a-z][a-z0-9+.-]*:\/\/[^\s'"?#]*[?#])[^\s'"]+/gi, "$1[redacted]"],
   [/\b(paseo\.bearer\.|bearer\s+)[^\s'",;]+/gi, "$1[redacted]"],
-  // name=value and name: value, quoted or not.
+  // name=value and name: value, quoted or not. A text that was cut, here or by a remote
+  // daemon, may lack the closing quote. Then all that follows goes, also after a stray quote.
   [
-    new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*)(?:(?:basic|bearer|token)\\s+)?("[^"]*"|'[^']*'|[^\\s&;"']+)`, "gi"),
+    new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*)(?:(?:basic|bearer|token)\\s+)?("[^"]*(?:"|$)|'[^']*(?:'|$)|[^\\s&;"']+)`, "gi"),
     "$1[redacted]",
-  ],
-  // A quoted value whose end was cut off, here or by a remote daemon. A quote before a space is
-  // taken for part of the message, as in "Unexpected token: ' at position 4".
-  [
-    new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*)(?:(?:basic|bearer|token)\\s+)?(?:"(?=\\S)[^"]*|'(?=\\S)[^']*)$`, "gi"),
-    "$1[redacted] ",
   ],
   // Tokens known by their shape, with no name beside them.
   [/\b(?:gh[pousr]_|github_pat_|sk-)[A-Za-z0-9_-]{20,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[redacted]"],
