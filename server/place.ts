@@ -37,7 +37,7 @@ import type {
   StartRecord,
   StepReport,
 } from "../shared/types.ts";
-import { errorText, redact } from "../shared/redact.ts";
+import { errorText } from "../shared/redact.ts";
 import { releaseClient } from "./load.ts";
 import { normalizeRemoteUrl } from "./project-map.ts";
 import { systemClock } from "./system.ts";
@@ -848,7 +848,7 @@ export async function archiveCreated(
       if (result.directoryLeftBehind) {
         const { id, serverId } = resource;
         const { path, reason } = result.directoryLeftBehind;
-        (report.leftBehind ??= []).push({ id, serverId, path: redact(path), reason: redact(reason) });
+        (report.leftBehind ??= []).push({ id, serverId, path: errorText(path), reason: errorText(reason) });
       }
     } catch (error) {
       report.failed.push({ ...resource, error: describe(error) });

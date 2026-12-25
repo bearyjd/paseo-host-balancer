@@ -45,6 +45,17 @@ test("a quoted secret is not left bare by the cut", () => {
   }
 });
 
+test("a quoted secret in a text that somebody else cut is not shown", () => {
+  const names = ["password=", "token: ", '{"passphrase": ', "Authorization: Bearer ", "Authorization: Basic ", "token: token "];
+  for (const name of names) {
+    for (const quote of ['"', "'", '" ', "'\n"]) {
+      const text = `closed: ${name}${quote}hunter2 more`;
+      assert.doesNotMatch(errorText(text), /hunter2|more/, text);
+      assert.doesNotMatch(errorText(text + " more".repeat(2000)), /hunter2|more/, text);
+    }
+  }
+});
+
 test("what a reader needs is kept", () => {
   for (const text of [
     "agent 0b9c2f1e-7a43-4b1d-9d0a-3f2e5c6b7a81 not found",

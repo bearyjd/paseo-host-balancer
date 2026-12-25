@@ -438,6 +438,20 @@ test("an agent create that rejects having made nothing only archives the worktre
   assert.deepEqual(result.cleanup.failed, []);
 });
 
+test("an answer that names the agent proves that it was not created", async () => {
+  for (const answer of [(id: string) => `Agent ${id} not found`, (id: string) => `Agent not found: ${id}`]) {
+    const h: ReturnType<typeof run> = run({
+      at: (point) => {
+        if (point === "agent") throw new Error("socket closed");
+        if (point === "refresh") throw new Error(answer([...h.agents][0]!));
+      },
+    });
+    const result = failed(await h.result);
+    assert.deepEqual(result.cleanup.failed, []);
+    assert.deepEqual(result.cleanup.archived.map((r) => r.kind), ["workspace"]);
+  }
+});
+
 test("only an answer about the agent proves that it was not created", async () => {
   for (const answer of ["Host not found", "Workspace not found for agent x", "Agent other-id not found", "connection lost"]) {
     const h = run({
@@ -934,6 +948,16 @@ test("a directory the host left behind is reported", async () => {
   assert.deepEqual(result.cleanup.archived.map((r) => r.kind), ["workspace"]);
   assert.deepEqual(result.cleanup.leftBehind?.map((r) => [r.path, r.reason]), [["/trees/hb-1", "uncommitted files"]]);
   assert.ok(lines.some((line) => line.startsWith("directory left behind") && line.includes("/trees/hb-1")));
+});
+
+test("what a host says about a directory it left behind is kept short", async () => {
+  const long = "/trees x ".repeat(2000);
+  const h = harness({
+    verifyLines: [],
+    archive: () => ({ archivedAt: "now", error: null, directoryLeftBehind: { path: long, reason: long } }),
+  });
+  const [left] = failed(await placeRemote(h.deps, input, signal())).cleanup.leftBehind!;
+  assert.ok(left!.path.length < 4100 && left!.reason.length < 4100);
 });
 
 test("a secret in why a directory was left behind is in neither the report nor the log", async () => {

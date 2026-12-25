@@ -12,7 +12,8 @@ const RULES: [RegExp, string][] = [
   // A whole query or fragment: Paseo puts passwords, keys and pairing offers there.
   [/\b([a-z][a-z0-9+.-]*:\/\/[^\s'"?#]*[?#])[^\s'"]+/gi, "$1[redacted]"],
   [/\b(paseo\.bearer\.|bearer\s+)[^\s'",;]+/gi, "$1[redacted]"],
-  // name=value and name: value, quoted or not. A text that was cut may lack the closing quote.
+  // name=value and name: value, quoted or not. A text that was cut, here or by a remote
+  // daemon, may lack the closing quote. Then all that follows goes, also after a stray quote.
   [
     new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*)(?:(?:basic|bearer|token)\\s+)?("[^"]*(?:"|$)|'[^']*(?:'|$)|[^\\s&;"']+)`, "gi"),
     "$1[redacted]",

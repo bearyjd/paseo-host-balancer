@@ -173,7 +173,7 @@ test("a checkout where git fails is said to be unread", async () => {
   const result = await findRepos(h.deps);
   assert.ok(result.ok);
   assert.deepEqual(result.suggestions, []);
-  assert.deepEqual(result.skipped, [{ host: "this host", reason: "not every checkout could be read in time" }]);
+  assert.deepEqual(result.skipped, [{ host: "this host", reason: "not every checkout could be read" }]);
 });
 
 test("the key is the origin's, also on a branch that tracks another repository", async () => {
@@ -274,11 +274,19 @@ test("a list too long to check is refused whole", async () => {
 });
 
 test("a reason that repeats what a remote daemon said is kept short", async () => {
-  const version = `0.1.0-${"x".repeat(5000)}`;
+  const version = `0.1.0 ${"x ".repeat(5000)}`;
   const { reasons } = await found({ hosts: [{ serverId: "srv-old", label: "old", version }] });
 
   assert.match(reasons.old!, /Paseo daemon is 0\.1\.0/);
   assert.equal(reasons.old!.length, 200);
+});
+
+test("a reason shows no secret and no characters that turn the text around", async () => {
+  const of = async (version: string) =>
+    (await found({ hosts: [{ serverId: "srv-old", label: "old", version }] })).reasons.old!;
+  assert.match(await of("0.1.0-\u202Epass\u200Bword=hunter2\nx"), /0\.1\.0-password=\[redacted\] x/);
+  assert.doesNotMatch(await of(`0.1.0 password="hunter2 ${"x ".repeat(3000)}"`), /hunter2/);
+  assert.doesNotMatch(await of(`0.1.0 https://me:hunter2${"x".repeat(5000)}@h`), /hunter2/);
 });
 
 test("hosts that may not take work are skipped with a reason, and not connected to", async () => {
@@ -354,7 +362,7 @@ test("a checkout where git does not answer is given up on, and the others are li
   });
 
   assert.deepEqual(suggestions.map((each) => each.path), ["/srv/build/repo"]);
-  assert.match(reasons["this host"]!, /in time/);
+  assert.match(reasons["this host"]!, /not every checkout/);
   assert.ok(h.signals.every((signal) => signal.aborted));
 });
 

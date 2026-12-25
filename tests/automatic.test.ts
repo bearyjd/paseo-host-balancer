@@ -18,6 +18,7 @@ import { controlledClock } from "./clock.ts";
 const REPO = "https://example.com/owner/repo.git";
 const MAPPED = { [REPO]: { tower: { path: "/srv/repo" } } };
 const never = () => new Promise<never>(() => {});
+const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 const session = (change: Record<string, unknown> = {}, capabilities: Record<string, unknown> = {}) =>
   ({
@@ -120,6 +121,59 @@ test("a session opens without instructions when the look at it fails or hangs", 
     assert.equal(await ask({ ...h.deps, ...change } as unknown as typeof h.deps), null, name);
     assert.ok(h.deps.clock.now() - before <= AUTOMATIC_TIMEOUT_MS, name);
   }
+});
+
+test("the look at a session has a time limit, and git is stopped then", async () => {
+  const h = harness();
+  h.deps.clock = controlledClock({ held: true });
+  const clock = h.deps.clock as ReturnType<typeof controlledClock>;
+  const signals: AbortSignal[] = [];
+  h.deps.run = async (_command, _args, options) => {
+    signals.push(options!.signal!);
+    return never();
+  };
+  let result: unknown = "open";
+  void ask(h.deps).then((value) => (result = value));
+  await settle();
+  clock.advance(AUTOMATIC_TIMEOUT_MS - 1);
+  await settle();
+  assert.equal(result, "open");
+  assert.equal(signals[0]!.aborted, false);
+  clock.advance(1);
+  await settle();
+  assert.equal(result, null);
+  assert.equal(signals[0]!.aborted, true);
+});
+
+test("a cancelled start stops git", async () => {
+  const h = harness();
+  h.deps.clock = controlledClock({ held: true });
+  const signals: AbortSignal[] = [];
+  h.deps.run = async (_command, _args, options) => {
+    signals.push(options!.signal!);
+    return never();
+  };
+  const cancel = new AbortController();
+  void createAutomatic(h.deps).open(session(), daemon(), cancel.signal).catch(() => {});
+  await settle();
+  cancel.abort(new Error("cancelled"));
+  assert.equal(signals[0]!.aborted, true);
+});
+
+test("a daemon that does not say whether the agent is new holds the session for a second at most", async () => {
+  const h = harness();
+  h.deps.clock = controlledClock({ held: true });
+  const clock = h.deps.clock as ReturnType<typeof controlledClock>;
+  const silent = { agents: { ref: () => ({ refresh: never }) } } as unknown as ReturnType<typeof daemon>;
+  let result: unknown = "open";
+  void createAutomatic(h.deps).open(session(), silent, new AbortController().signal).then((value) => (result = value));
+  await settle();
+  clock.advance(999);
+  await settle();
+  assert.equal(result, "open");
+  clock.advance(1);
+  await settle();
+  assert.equal(result, INSTRUCTIONS);
 });
 
 test("git that does not finish is not taken for a branch without an upstream", async () => {

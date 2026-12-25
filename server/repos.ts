@@ -80,7 +80,9 @@ export async function findRepos(deps: Deps): Promise<FoundRepos> {
         const name = labels[0] ?? serverId;
         const skip = (reason: string) => {
           // A reason can carry what the remote daemon said, such as its version.
-          skipped.push({ host: name, reason: reason.slice(0, MAX_REASON) });
+          // Format characters go first: a zero-width one inside a word would hide a secret's name.
+          const clean = reason.replace(/\p{Cf}/gu, "").replace(/[\p{C}\p{Zl}\p{Zp}]/gu, " ");
+          skipped.push({ host: name, reason: errorText(clean).slice(0, MAX_REASON) });
           return [];
         };
         const unusable = unusableHost(host, shared);
@@ -113,7 +115,7 @@ export async function findRepos(deps: Deps): Promise<FoundRepos> {
     await bounded(clock, Promise.all(readers), GIT_LIMIT_MS).catch(() => {
       unread = true;
     });
-    if (unread) skipped.push({ host: "this host", reason: "not every checkout could be read in time" });
+    if (unread) skipped.push({ host: "this host", reason: "not every checkout could be read" });
 
     const suggestions: RepoSuggestion[] = [];
     for (const { serverId, labels, name, projects } of hosts) {
