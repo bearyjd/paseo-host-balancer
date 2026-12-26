@@ -131,7 +131,7 @@ test("cancel keeps the entry", async () => {
 });
 
 test("two presses in one frame save once", async () => {
-  const at = (path: string) => ({ url: "https://example.com/owner/repo", path, serverId: "srv", labels: ["build"] });
+  const at = (path: string) => ({ url: "https://example.com/owner/repo", path, serverId: "srv", labels: ["build"], clear: false });
   const screen = await openScreen({}, [at("/srv/a"), at("/srv/b")]);
   const { onPress } = screen.row("Add", "/srv/a")!;
   onPress();
@@ -215,7 +215,7 @@ test("a password in a key is not shown", async () => {
 
 test("add all saves once, leaves a repository with two checkouts, and is gone afterwards", async () => {
   const at = (repo: string, path: string, serverId = "srv", label = "build") =>
-    ({ url: `https://example.com/owner/${repo}`, path, serverId, labels: [label] });
+    ({ url: `https://example.com/owner/${repo}`, path, serverId, labels: [label], clear: repo !== "c" });
   const found = [at("a", "/srv/a"), at("b", "/srv/b"), at("c", "/srv/c1"), at("c", "/srv/c2"), at("a", "/x/a", "srv2", "test")];
   const screen = await openScreen({}, found);
   await screen.press("Add all");

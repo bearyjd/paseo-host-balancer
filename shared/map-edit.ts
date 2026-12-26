@@ -50,30 +50,17 @@ interface Found {
   url: string;
   labels: readonly string[];
   path: string;
-  serverId: string;
+  clear: boolean;
 }
 
-/**
- * The suggestions that need no choice: the host has no entry for the repository yet, and only one
- * checkout of it was found there.
- */
-export function clearSuggestions<T extends Found>(projects: ProjectMap, found: readonly T[]): T[] {
-  const repoOn = ({ url, serverId }: Found) => JSON.stringify([serverId, normalizeRemoteUrl(url) ?? url]);
-  const checkouts = new Map<string, Set<string>>();
-  for (const one of found) checkouts.set(repoOn(one), (checkouts.get(repoOn(one)) ?? new Set()).add(one.path));
-  const taken = new Set<string>();
-  return found.filter((one) => {
-    const repo = repoOn(one);
-    if (taken.has(repo) || checkouts.get(repo)!.size > 1) return false;
-    if (mappedPaths(projects, one.url, one.labels).length > 0) return false;
-    taken.add(repo);
-    return true;
-  });
+/** The suggestions that need no choice and could be added: the host has no entry for the repository yet. */
+export function clearSuggestions<T extends Found>(values: BalancerSettings, found: readonly T[]): T[] {
+  return found.filter((one) => one.clear && addEntry(values, one).ok);
 }
 
 /** Adds every suggestion that needs no choice, in one change. All or nothing. */
 export function addAll(values: BalancerSettings, found: readonly Found[]): Edit {
-  const clear = clearSuggestions(values.projects, found);
+  const clear = clearSuggestions(values, found);
   if (clear.length === 0) return refused("nothing is left to add");
   let edited: Edit = { ok: true, values };
   for (const one of clear) {

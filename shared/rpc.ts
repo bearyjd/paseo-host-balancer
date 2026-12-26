@@ -96,6 +96,8 @@ const repoSuggestionSchema = z.object({
   serverId: z.string(),
   /** All of that host's labels. A new entry goes under the first. */
   labels: z.array(z.string()).min(1),
+  /** The only checkout found there for this repository, and found for no other one. */
+  clear: z.boolean(),
 });
 export type RepoSuggestion = z.infer<typeof repoSuggestionSchema>;
 

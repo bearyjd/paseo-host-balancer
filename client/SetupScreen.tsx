@@ -91,7 +91,7 @@ export function SetupScreen({ theme }: PluginSurfaceProps) {
   const values = shown?.status === "ready" ? shown.values : null;
   const entries = values ? mapEntries(values.projects) : [];
   const suggestions = found?.ok ? found.suggestions : [];
-  const clear = values ? clearSuggestions(values.projects, suggestions) : [];
+  const clear = values ? clearSuggestions(values, suggestions) : [];
 
   return (
     // Paseo scrolls and pads the page this is on.

@@ -51,11 +51,19 @@ async function remoteProjects(deps: Pick<Deps, "paseo" | "clock">, serverId: str
     })();
     const { projects } = await bounded(deps.clock, listing, LIST_LIMIT_MS);
     if (Array.isArray(projects) && projects.length > MAX_PROJECTS) throw new Error("its list of projects is too long");
-    return gitProjects(projects);
+    // Named also when its path cannot be used: the host does not lack the repository then.
+    const keys = new Set(Array.isArray(projects) ? projects.map((project) => project?.projectKey) : []);
+    return { usable: gitProjects(projects), keys };
   } finally {
     // Also disposes a client that opens only after the limit.
     opening?.then((api) => api.dispose()).catch(() => {});
   }
+}
+
+function countBy<T>(items: readonly T[], key: (item: T) => string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of items) counts.set(key(item), (counts.get(key(item)) ?? 0) + 1);
+  return counts;
 }
 
 export async function findRepos(deps: Deps): Promise<FoundRepos> {
@@ -89,10 +97,9 @@ export async function findRepos(deps: Deps): Promise<FoundRepos> {
         if (unusable) return skip(unusable[1]);
         if (labels.length === 0) return skip("the host has no label");
         try {
-          const listed = await remoteProjects(deps, serverId);
-          const there = new Set(listed.map(({ key }) => key));
-          const absent = [...local.keys()].filter((key) => !there.has(key)).map((key) => key.slice("remote:".length));
-          return [{ serverId, labels, name, absent, projects: listed.filter(({ key }) => local.has(key)) }];
+          const { usable, keys } = await remoteProjects(deps, serverId);
+          const absent = [...local.keys()].filter((key) => !keys.has(key)).map((key) => key.slice("remote:".length));
+          return [{ serverId, labels, name, absent, projects: usable.filter(({ key }) => local.has(key)) }];
         } catch (error) {
           return skip(`could not be read: ${errorText(error)}`);
         }
@@ -121,7 +128,7 @@ export async function findRepos(deps: Deps): Promise<FoundRepos> {
 
     const suggestions: RepoSuggestion[] = [];
     for (const { serverId, labels, name, projects } of hosts) {
-      const found = new Map<string, RepoSuggestion>();
+      const found = new Map<string, Omit<RepoSuggestion, "clear">>();
       for (const { key, path } of projects) {
         for (const checkout of local.get(key)!) {
           const repoKey = keys.get(checkout);
@@ -132,7 +139,12 @@ export async function findRepos(deps: Deps): Promise<FoundRepos> {
       if (found.size > MAX_PER_HOST) {
         skipped.push({ host: name, reason: `only ${MAX_PER_HOST} of its repositories are listed` });
       }
-      suggestions.push(...[...found.values()].slice(0, MAX_PER_HOST));
+      // Judged before the list is cut, which could hide the other checkout.
+      const all = [...found.values()];
+      const urls = countBy(all, ({ url }) => url);
+      const paths = countBy(all, ({ path }) => path);
+      const judged = all.map((one) => ({ ...one, clear: urls.get(one.url) === 1 && paths.get(one.path) === 1 }));
+      suggestions.push(...judged.slice(0, MAX_PER_HOST));
     }
     if (suggestions.length > MAX_SUGGESTIONS) {
       skipped.push({ host: "all hosts", reason: `only ${MAX_SUGGESTIONS} suggestions are listed` });

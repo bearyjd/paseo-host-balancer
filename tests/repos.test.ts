@@ -123,7 +123,7 @@ async function found(options: Options = {}) {
 test("a repository on this host and a connected one is suggested under the local origin's key", async () => {
   const { suggestions, reasons } = await found();
 
-  assert.deepEqual(suggestions, [{ url: URL_KEY, path: "/srv/build/repo", serverId: "srv-build", labels: ["build"] }]);
+  assert.deepEqual(suggestions, [{ url: URL_KEY, path: "/srv/build/repo", serverId: "srv-build", labels: ["build"], clear: true }]);
   assert.deepEqual(reasons, {});
 });
 
@@ -395,4 +395,30 @@ test("a long list of what a host lacks is cut, and says how many more", async ()
     project(`/srv/here/${i}`, { projectKey: `remote:example.com/owner/${i}` }));
   const { missing } = await found({ local, hosts: [{ serverId: "srv-build", label: "build", projects: [] }] });
   assert.deepEqual([missing[0]!.repos.length, missing[0]!.more], [MAX_PER_HOST, 7]);
+});
+
+test("a second checkout past the end of the list still makes the first one a choice", async () => {
+  const at = (path: string, name: string) => project(path, { projectKey: `remote:example.com/owner/${name}` });
+  const names = Array.from({ length: MAX_PER_HOST }, (_, i) => String(i));
+  const origins = Object.fromEntries(names.map((name) => [`/srv/here/${name}`, `git@example.com:owner/${name}.git`]));
+  const { suggestions } = await found({
+    local: names.map((name) => at(`/srv/here/${name}`, name)),
+    origins,
+    hosts: [{ serverId: "srv-build", label: "build", projects: [...names.map((name) => at(`/r/${name}`, name)), at("/r/0-too", "0")] }],
+  });
+  assert.equal(suggestions.length, MAX_PER_HOST);
+  assert.deepEqual(suggestions.filter(({ clear }) => !clear).map(({ path }) => path), ["/r/0"]);
+});
+
+test("one checkout found under two URLs needs a choice", async () => {
+  const { suggestions } = await found({
+    local: [project("/srv/here/a"), project("/srv/here/b")],
+    origins: { "/srv/here/a": ORIGIN, "/srv/here/b": "git@example.com:/owner/repo.git" },
+  });
+  assert.deepEqual(suggestions.map(({ clear }) => clear), [false, false]);
+});
+
+test("a host that has the repository at a path that cannot be used does not lack it", async () => {
+  const { missing } = await found({ hosts: [{ serverId: "srv-build", label: "build", projects: [project("C:\\src\\repo")] }] });
+  assert.deepEqual(missing, []);
 });
