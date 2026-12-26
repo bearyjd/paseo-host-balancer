@@ -189,6 +189,7 @@ export function NewTask({ theme, onStarted }: Props) {
             <TextInput
               accessibilityLabel="Task for the new agent"
               multiline
+              maxLength={20_000}
               onChangeText={setPrompt}
               placeholder="The whole task. The agent sees only this."
               placeholderTextColor={colors.foregroundMuted}

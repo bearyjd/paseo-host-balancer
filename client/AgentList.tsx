@@ -1,9 +1,10 @@
-// The open agents of every connected host, in one list. It only reads; a press opens the agent.
+// The open agents of every connected host, in one list. A press opens the agent, or what can be done to it.
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { useState, type RefObject } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { Pressable, Text, View } from "react-native";
 import { errorText } from "../shared/redact.ts";
 import { agentsRpc, type AgentHost } from "../shared/rpc.ts";
+import { AgentActions } from "./AgentActions.tsx";
 import { agentDetail, agentState, agentTrouble, ago, groupAgents, type ListedAgent } from "./format.ts";
 import { usePolling } from "./poll.ts";
 
@@ -11,6 +12,8 @@ import { usePolling } from "./poll.ts";
 export const AGENTS_POLL_MS = 3000;
 /** Rows shown of one group until the rest are asked for. */
 export const GROUP_ROWS = 15;
+
+const keyOf = (agent: ListedAgent) => `${agent.serverId}/${agent.id}`;
 
 interface Props extends Pick<PluginScreenProps, "theme" | "navigation"> {
   /** The screen's own view, measured to tell whether it is on show. */
@@ -24,6 +27,9 @@ export function AgentList({ root, theme, navigation }: Props) {
   const [now, setNow] = useState(Date.now);
   /** The groups shown in full. */
   const [full, setFull] = useState<string[]>([]);
+  /** Whose actions the user opened or closed. For the others, an approval opens them. */
+  const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const setActing = (key: string, on: boolean) => setOpened((before) => ({ ...before, [key]: on }));
 
   usePolling(root, async (open) => {
     try {
@@ -38,6 +44,10 @@ export function AgentList({ root, theme, navigation }: Props) {
     setNow(Date.now());
     return AGENTS_POLL_MS;
   });
+
+  /** The rows that need the user, in their order, and when it last changed. */
+  const places = useRef("");
+  const moved = useRef(0);
 
   const { colors } = theme;
   const text = { color: colors.foreground, fontSize: theme.fontSize?.base ?? 14 };
@@ -55,17 +65,14 @@ export function AgentList({ root, theme, navigation }: Props) {
 
   const row = (agent: ListedAgent) => {
     const tone = agent.needs === "error" ? colors.statusDanger : agent.needs ? colors.statusWarning : colors.foregroundMuted;
+    const key = keyOf(agent);
+    const acting = opened[key] ?? (!agent.old && agent.requests.length > 0);
     return (
-      <Pressable
-        key={`${agent.serverId}/${agent.id}`}
-        accessibilityRole="button"
-        accessibilityLabel={`Open ${agent.title}`}
-        testID={`hb-agent-${agent.id}`}
-        disabled={!navigation}
-        onPress={() => openAgent(agent)}
+      <View
+        key={key}
         style={{
           padding: 12,
-          gap: 2,
+          gap: 8,
           borderWidth: 1,
           borderColor: colors.border,
           borderRadius: 8,
@@ -74,19 +81,47 @@ export function AgentList({ root, theme, navigation }: Props) {
         }}
       >
         <View style={{ flexDirection: "row", gap: 12 }}>
-          <Text style={{ ...text, flex: 1, fontWeight: "600" }} numberOfLines={1}>
-            {agent.title}
-          </Text>
-          <Text style={{ ...text, color: tone }}>{agentState(agent)}</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Open ${agent.title}`}
+            testID={`hb-agent-${agent.id}`}
+            disabled={!navigation}
+            onPress={() => openAgent(agent)}
+            style={{ flex: 1, gap: 2 }}
+          >
+            <Text style={{ ...text, fontWeight: "600" }} numberOfLines={1}>
+              {agent.title}
+            </Text>
+            <Text style={muted} numberOfLines={2}>
+              {agentDetail(agent, since)}
+            </Text>
+          </Pressable>
+          <View style={{ alignItems: "flex-end", gap: 2 }}>
+            <Text style={{ ...text, color: tone }}>{agentState(agent)}</Text>
+            {agent.old && !acting ? null : (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${acting ? "Hide" : "Show"} actions for ${agent.title}`}
+                onPress={() => setActing(key, !acting)}
+                testID={`hb-act-${agent.id}`}
+              >
+                <Text style={{ ...text, color: colors.accent }}>{acting ? "Hide" : "Actions"}</Text>
+              </Pressable>
+            )}
+          </View>
         </View>
-        <Text style={muted} numberOfLines={2}>
-          {agentDetail(agent, since)}
-        </Text>
-      </Pressable>
+        {acting ? <AgentActions theme={theme} agent={agent} onUsed={() => setActing(key, true)} moved={moved} /> : null}
+      </View>
     );
   };
 
   const groups = groupAgents(seen?.hosts ?? []).filter((group) => group.agents.length > 0);
+  // Approvals are in the first group. What happens under them moves none.
+  const order = (groups.find((group) => group.title === "Needs you")?.agents ?? []).map(keyOf).join();
+  if (places.current !== order) {
+    places.current = order;
+    moved.current = Date.now();
+  }
   const troubles = (seen?.hosts ?? []).flatMap((host) => agentTrouble(host, since) ?? []);
   return (
     <View style={{ gap: 12 }} testID="hb-agents">
@@ -103,19 +138,23 @@ export function AgentList({ root, theme, navigation }: Props) {
         </Text>
       ))}
       {seen && groups.length === 0 && troubles.length === 0 ? <Text style={muted}>No open agents on any host.</Text> : null}
-      {groups.map(({ title, agents }) => {
-        const shown = full.includes(title) ? agents : agents.slice(0, GROUP_ROWS);
-        return (
-          <View key={title} style={{ gap: 8 }}>
-            <Text style={{ ...text, fontWeight: "600" }}>{`${title} (${agents.length})`}</Text>
-            {shown.map(row)}
-            {shown.length < agents.length ? (
-              <Pressable accessibilityRole="button" onPress={() => setFull([...full, title])}>
-                <Text style={muted}>{`Show ${agents.length - shown.length} more`}</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        );
+      {/* One flat list: a row that changes group stays the same row, with what was typed in it. */}
+      {groups.flatMap(({ title, agents }) => {
+        // A row in use stays, however far down it moves.
+        const shown = agents.filter((agent, i) => i < GROUP_ROWS || full.includes(title) || opened[keyOf(agent)]);
+        return [
+          <Text key={title} style={{ ...text, fontWeight: "600" }}>
+            {`${title} (${agents.length})`}
+          </Text>,
+          ...shown.map(row),
+          ...(shown.length < agents.length
+            ? [
+                <Pressable key={`${title} more`} accessibilityRole="button" onPress={() => setFull([...full, title])}>
+                  <Text style={muted}>{`Show ${agents.length - shown.length} more`}</Text>
+                </Pressable>,
+              ]
+            : []),
+        ];
       })}
     </View>
   );

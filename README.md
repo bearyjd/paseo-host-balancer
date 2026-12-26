@@ -63,11 +63,21 @@ A host that cannot be read says why. When a read fails, the last reading stays w
 
 Under the hosts, the same screen lists the open agents of every connected host, grouped as **Needs you** (an approval, or a failure or finished turn you have not seen), **Running** (also an agent that waits for its background work or for other agents) and **Idle**. Each row names the host, project, model and last change. Press one to open it on its own host.
 
-- It needs no project map entry, only a connected host. It reads and changes nothing.
+- It needs no project map entry, only a connected host. The list itself changes nothing.
 - The plugin holds one subscription for each host while a screen is on show, and releases it a minute after the last question. The screen asks the plugin every 3 s.
 - When a host is lost, its last known agents stay, dimmed, with their age. A daemon that is shut down in the normal way closes its agents first, so those leave the list.
 - Closed, archived and background agents are not listed, but a host's number of running agents counts background ones. At most 200 agents are read from one host at first, the latest changed first, and the screen says when there are more.
 - Titles, project names and models come from the other host's daemon. They are redacted by the same patterns as error text, and cut.
+
+**Actions** on a row acts on that agent, on whichever host it is. An agent that waits for an approval has them open.
+
+- **Approvals** show everything the agent asks for, unredacted, with the characters that could hide or reorder text written out. The answer goes only to the exact request that was shown: if it was settled or changed meanwhile, nothing is sent. Questions, and requests that cannot be shown whole (over 20,000 characters, or cut by the host), are answered in the agent itself. A press within 0.8 s after the list changed is not taken, so that it cannot land on another request.
+- **Send** adds a message to the running turn, or starts a new one. A provider that cannot take a message during a turn has that turn replaced. While an approval waits, Send is off, because Paseo denies the approval when a message comes.
+- **Stop** ends the running turn by reopening the agent's session, because Paseo gives plugins no way to cancel. The conversation is kept.
+- **Archive** asks once more. The workspace stays.
+- **Move to another host** starts a new agent there, for an agent of this host. A live conversation cannot be moved: the new agent gets a draft of its task made from the first and last messages, which you edit first. It works in a new worktree at your last pushed commit, so uncommitted or unpushed work prevents it. The old agent stays as it is.
+
+Each press is sent once. When the host does not confirm it, the screen says that it may still have happened.
 
 Subscription usage is left out: the daemon can list it, and the app's own sidebar already shows it next to this screen.
 

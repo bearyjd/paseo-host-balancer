@@ -118,6 +118,10 @@ Checked on 2026-12-26 with the same two daemons on one machine, in the web app:
 
 Unit tests only: a missing provider, all hosts full, a cancelled local start, and a start request that fails. Not checked: a second machine, the desktop and mobile apps.
 
+## Acting on agents
+
+Checked on 2026-12-26 with the same two daemons, in the web app: an approval on the second host shown with its command and allowed (the command ran), a message to that agent and its reply, a running agent stopped, its work moved to the second host with an edited task, and an agent on the second host archived. Stopping was also done at phone width, with a half-typed message that stayed. Unit tests only: denying, a provider's own answers, and a request that changed or was settled meanwhile. Not checked: a second machine, the desktop and mobile apps, and agents other than Claude.
+
 ## 0.2.0 checks
 
 | Check | Result |

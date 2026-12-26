@@ -255,7 +255,7 @@ test("nonsense from a daemon spoils at most its own row", () => {
     { projectName: null },
   )!;
   assert.deepEqual(odd, {
-    id: "a", title: "Untitled agent", status: "starting", needs: null, waitingOn: 0, model: "",
+    id: "a", title: "Untitled agent", status: "starting", needs: null, waitingOn: 0, requests: [], moreRequests: 0, model: "",
     project: "repo", workspaceId: null, changedAt: null,
   });
   const secret = rowOf(agent("a", { title: `use token=abc123 ${"x".repeat(400)}` }), null)!;
@@ -263,10 +263,11 @@ test("nonsense from a daemon spoils at most its own row", () => {
   assert.ok(secret.title.length < 320);
 });
 
+const actions = { "./AgentActions.tsx": { AgentActions: "AgentActions" } };
 const host = (name: string, agents: object[], more: object = {}): AgentHost =>
   ({ serverId: name, name, isLocal: false, state: "live", error: null, lostMs: null, more: false, agents, ...more }) as AgentHost;
 const row = (id: string, more: object = {}) => ({
-  id, title: id, status: "idle", needs: null, waitingOn: 0, model: "claude/opus", project: "repo", workspaceId: "w", ageMs: 1000, ...more,
+  id, title: id, status: "idle", needs: null, waitingOn: 0, requests: [], moreRequests: 0, model: "claude/opus", project: "repo", workspaceId: "w", ageMs: 1000, ...more,
 });
 
 test("agents are grouped by urgency across hosts, each once", () => {
@@ -296,7 +297,7 @@ test("a press opens the agent on its own host, and a long group is cut until ask
   const opened: object[] = [];
   const many = Array.from({ length: 20 }, (_, i) => row(`a${i}`, { ageMs: i }));
   const answer = async (): Promise<Agents> => ({ ok: true, hosts: [host("far", many)] });
-  const screen = openComponent("AgentList", answer, { navigation: { openAgent: (target: object) => opened.push(target) } });
+  const screen = openComponent("AgentList", answer, { navigation: { openAgent: (target: object) => opened.push(target) } }, actions);
   await screen.settle();
   assert.match(screen.text(), /Idle \(20\)[\s\S]*Show 5 more/);
   assert.equal(screen.find("hb-agent-a19"), undefined);
@@ -315,6 +316,7 @@ test("a failed question keeps the agents shown, and a host the app does not know
       return { ok: true, hosts: [host("far", [row("a")])] };
     },
     { navigation: { openAgent: () => { throw new Error("Unknown Paseo host: far"); } } },
+    actions,
   );
   await screen.settle();
   screen.find("hb-agent-a").onPress();
@@ -324,5 +326,25 @@ test("a failed question keeps the agents shown, and a host the app does not know
   await screen.fire();
   assert.match(screen.text(), /Cannot ask the plugin: socket closed/);
   assert.ok(screen.find("hb-agent-a"));
+  screen.close();
+});
+
+test("an approval opens the actions by itself, and one that comes or goes closes none in use", async () => {
+  let requests: object[] = [{ id: "r" }];
+  const screen = openComponent("AgentList", async () => ({ ok: true, hosts: [host("far", [row("a", { requests })])] }), {}, {
+    "./AgentActions.tsx": { AgentActions: "AgentActions" },
+  });
+  const label = () => screen.find("hb-act-a").accessibilityLabel;
+  await screen.settle();
+  assert.equal(label(), "Hide actions for a");
+  screen.find("hb-act-a").onPress();
+  await screen.settle();
+  assert.equal(label(), "Show actions for a");
+  screen.find("hb-act-a").onPress();
+  await screen.settle();
+  requests = [];
+  await screen.fire();
+  await screen.settle();
+  assert.equal(label(), "Hide actions for a");
   screen.close();
 });
