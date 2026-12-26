@@ -23,7 +23,9 @@ function paseoHome(env: NodeJS.ProcessEnv = process.env): string {
   return resolve((env.PASEO_HOME ?? "~/.paseo").replace(/^~(?=\/|$)/, homedir()));
 }
 
-export const defaultRecordsDirectory = () => join(paseoHome(), "plugin-data", "host-balancer", "starts");
+const dataDirectory = () => join(paseoHome(), "plugin-data", "host-balancer");
+export const defaultRecordsDirectory = () => join(dataDirectory(), "starts");
+export const defaultQueueFile = () => join(dataDirectory(), "queue.json");
 
 /** Touches no file until it is used. save() and remove() throw when the disk refuses. */
 export function createStartRecords(directory: string, log?: (line: string) => void): StartRecords {

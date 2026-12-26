@@ -128,7 +128,7 @@ export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspac
         setJob(null);
         setTrouble("");
         if (status.state === "unknown") {
-          setResult({ ok: false, message: unknownStart(job.sendError), agent: null });
+          setResult({ ok: false, state: "unknown", message: unknownStart(job.sendError), agent: null });
           return;
         }
         setResult(status.result);

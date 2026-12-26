@@ -4,16 +4,18 @@ import { createAutomatic } from "./server/automatic.ts";
 import { direct, draftHandoff } from "./server/direct.ts";
 import { createFleetMonitor } from "./server/fleet.ts";
 import { ensureProbeWorkspace, runRemoteCommand } from "./server/load.ts";
-import { createOverviewJobs, createStartJobs } from "./server/panel.ts";
+import { createOverviewJobs, createStartJobs, startOnBestHost } from "./server/panel.ts";
 import { createPickHostTool, createReleaseHostTool } from "./server/pick-host.ts";
+import { createQueue } from "./server/queue.ts";
 import { createRecentPlacements } from "./server/recent.ts";
-import { createStartRecords, defaultRecordsDirectory } from "./server/records.ts";
+import { createStartRecords, defaultQueueFile, defaultRecordsDirectory } from "./server/records.ts";
 import { createRecovery } from "./server/recover.ts";
 import { findRepos } from "./server/repos.ts";
 import { runCommand, systemClock } from "./server/system.ts";
 import { readTaskOptions } from "./server/task-options.ts";
-import { agentsRpc, directRpc, findReposRpc, fleetRpc, handoffRpc, overviewRpc, startRpc, startsRpc, startStatusRpc, taskOptionsRpc } from "./shared/rpc.ts";
+import { agentsRpc, directRpc, findReposRpc, fleetRpc, handoffRpc, overviewRpc, queueAddRpc, queueEditRpc, queueRpc, startRpc, startsRpc, startStatusRpc, taskOptionsRpc } from "./shared/rpc.ts";
 import { createSettingsDefinition } from "./shared/settings.ts";
+import type { PaseoApi } from "./shared/types.ts";
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(createSettingsDefinition());
@@ -33,8 +35,21 @@ export default function contribute(server: PluginServerContext) {
     log,
   };
   const automatic = createAutomatic(deps);
+  const jobs = createStartJobs();
+  const queue = createQueue({
+    file: defaultQueueFile(),
+    clock: systemClock,
+    log,
+    start: (paseo, input, signal, go) => startOnBestHost({ ...deps, paseo }, input, signal, go),
+    onResult: (input, result) => jobs.note(input, result, systemClock.now()),
+  });
+  // The daemon hands the plugin its API only here. What waited for it goes on.
+  const reached = (paseo: PaseoApi) => {
+    void recovery.start(paseo);
+    queue.arm(paseo);
+  };
+  server.addHook("agent.turn.before", async (_, { paseo }) => reached(paseo));
   const tools = [createPickHostTool(deps, automatic.picked), createReleaseHostTool(deps)];
-  server.addHook("agent.turn.before", async (_, { paseo }) => void recovery.start(paseo));
   server.addHook("agent.open.before", async ({ request }, { paseo, signal }) => {
     void recovery.start(paseo);
     if (request.purpose !== "interactive") return;
@@ -49,7 +64,6 @@ export default function contribute(server: PluginServerContext) {
   });
   server.addHook("agent.close.after", async ({ agent }) => automatic.forget(agent.id));
   // The app panel. Only the start request starts anything, and the panel sends it on a press.
-  const jobs = createStartJobs();
   const overviews = createOverviewJobs();
   server.handle(overviewRpc, (input, { paseo }) => {
     void recovery.start(paseo);
@@ -71,6 +85,18 @@ export default function contribute(server: PluginServerContext) {
   const stopping = new AbortController();
   server.handle(directRpc, (input, { paseo }) => direct({ clock: systemClock, paseo, log }, input, stopping.signal));
   server.handle(handoffRpc, ({ agentId }, { paseo }) => draftHandoff({ clock: systemClock, paseo, log }, agentId, stopping.signal));
+  server.handle(queueRpc, (_, { paseo }) => {
+    reached(paseo);
+    return queue.list();
+  });
+  server.handle(queueAddRpc, ({ requestId, task }, { paseo }) => {
+    reached(paseo);
+    return queue.add(requestId, task);
+  });
+  server.handle(queueEditRpc, (edit, { paseo }) => {
+    reached(paseo);
+    return queue.edit(edit);
+  });
   server.handle(startRpc, (input, { paseo }) => {
     void recovery.start(paseo);
     return jobs.start({ ...deps, paseo }, input);
@@ -87,6 +113,7 @@ export default function contribute(server: PluginServerContext) {
     recovery.stop();
     stopping.abort(new Error("the plugin is stopping"));
     jobs.stop();
+    queue.stop();
     overviews.stop();
     fleet.stop();
     tracker.stop();

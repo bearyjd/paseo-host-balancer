@@ -2,7 +2,7 @@
 
 A [Paseo](https://paseo.sh) plugin that picks which connected host a new agent should run on, by current load, and prepares a workspace there.
 
-**Status: 0.2.0, not released.** Checked live on 2026-12-24 against Paseo 0.22.1, with one and with two remote Linux hosts. See [the results](docs/RESULTS.md) for what passed, what is still open and what was not tested, and [the prototype results](prototype/RESULTS.md) for what was learned first.
+**Status: 0.3.0, not released.** 0.3.0 adds the dashboard on [the Hosts screen](#the-hosts-screen), checked live on 2026-12-26 with two daemons on one machine only. The rest was checked live on 2026-12-24 against Paseo 0.22.1, with one and with two remote Linux hosts. See [the results](docs/RESULTS.md) for what passed, what is still open and what was not tested, and [the prototype results](prototype/RESULTS.md) for what was learned first.
 
 Paseo plugins run unsandboxed as the daemon user. Read the code before installing one.
 
@@ -58,6 +58,17 @@ A host that cannot be read says why. When a read fails, the last reading stays w
 - A host where the provider is not set up or not available is passed over. One that does not answer that question within 2 s, or does not say how many agents it runs, is not held back for it.
 
 **Starts** under the form lists the starts of the last half hour with their outcome. The plugin keeps them in memory: they are still there after the app was reloaded, and gone after the plugin was. If the plugin stops in the middle of a start on this host, a worktree can be left behind, since only remote starts are [recorded](#leftovers).
+
+### Queue
+
+**Add to queue** in the New task form saves the task, and the plugin starts it by itself once a host can take it. The rules are the same as for **Start**, and the host and the commit are chosen at that moment, not when the task was added.
+
+- The queue is looked at when it changes and every 30 s while something waits. Each waiting task shows why it was not started yet, also when something passing went wrong before anything was made. One that has to wait does not hold up the next.
+- You can move tasks up and down, remove them, or pause all of it. A task is only started if it is still there and not paused once its host is chosen.
+- It is kept in `<paseo home>/plugin-data/host-balancer/queue.json`, readable by its owner only, with the text of the tasks. It holds 100 tasks at most.
+- **After a restart** of the daemon or the plugin it goes on once an agent of this host takes a turn or somebody opens the Hosts screen. Paseo gives a plugin no access before that.
+- **Not known** means that the start was cut off, or that something it made could not be archived, so an agent may be at work on it. It is never started again by itself. Look at the agents of every host, then choose **Queue again** or **Remove**. The same holds for **Not started**: the start failed and left no agent, but a worktree or a branch may be left.
+- A queue file that cannot be read is copied to `queue.json.corrupt-<time>`, and the new one starts paused.
 
 ### Agents on every host
 

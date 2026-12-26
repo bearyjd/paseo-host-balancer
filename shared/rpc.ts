@@ -92,6 +92,8 @@ export const startRpc = defineRpc({
 
 export const startResultSchema = z.object({
   ok: z.boolean(),
+  /** no-host: none could take it, and nothing was made. unknown: an agent may be left somewhere. */
+  state: z.enum(["started", "no-host", "failed", "unknown"]),
   message: z.string(),
   /** Set only when an agent was started. */
   agent: z
@@ -111,6 +113,58 @@ export const startStatusRpc = defineRpc({
   ]),
 });
 export type StartStatus = z.infer<typeof startStatusRpc.output>;
+
+export const queuedTaskSchema = z.strictObject({
+  projectId: id,
+  /** The project's name, for the list. */
+  label: z.string().max(300),
+  ...wishes,
+  prompt: z.string().trim().min(1).max(20_000),
+  provider: providerModel,
+  modeId: z.string().trim().min(1).max(100).optional(),
+});
+export type QueuedTask = z.infer<typeof queuedTaskSchema>;
+
+const queueSchema = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    paused: z.boolean(),
+    /** In the order they are tried. */
+    items: z.array(
+      z.object({
+        id: z.string(),
+        title: z.string(),
+        label: z.string(),
+        model: z.string(),
+        size: taskSize,
+        ageMs: z.number(),
+        /** failed: nothing was started. unknown: an agent may have been. Neither is tried again by itself. */
+        state: z.enum(["waiting", "starting", "failed", "unknown"]),
+        note: z.string().nullable(),
+      }),
+    ),
+  }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
+export type Queue = z.infer<typeof queueSchema>;
+
+export const queueRpc = defineRpc({ name: "queue", input: z.strictObject({}), output: queueSchema });
+
+/** Adds a task, which starts by itself once a host has room. The same request id adds it once. */
+export const queueAddRpc = defineRpc({
+  name: "queue-add",
+  input: z.strictObject({ requestId, task: queuedTaskSchema }),
+  output: queueSchema,
+});
+
+const queueEdit = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("pause"), on: z.boolean() }),
+  z.strictObject({ kind: z.literal("move"), id, up: z.boolean() }),
+  z.strictObject({ kind: z.literal("remove"), id }),
+  z.strictObject({ kind: z.literal("retry"), id }),
+]);
+export type QueueEdit = z.infer<typeof queueEdit>;
+export const queueEditRpc = defineRpc({ name: "queue-edit", input: queueEdit, output: queueSchema });
 
 export const startEntrySchema = z.object({
   requestId: z.string(),
