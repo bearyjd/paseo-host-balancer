@@ -46,6 +46,29 @@ export function addEntry(
   return { ok: true, values: { ...values, projects } };
 }
 
+interface Found {
+  url: string;
+  labels: readonly string[];
+  path: string;
+  clear: boolean;
+}
+
+/** The suggestions that need no choice and could be added: the host has no entry for the repository yet. */
+export function clearSuggestions<T extends Found>(values: BalancerSettings, found: readonly T[]): T[] {
+  return found.filter((one) => one.clear && addEntry(values, one).ok);
+}
+
+/** Adds every suggestion that needs no choice, in one change. All or nothing. */
+export function addAll(values: BalancerSettings, found: readonly Found[]): Edit {
+  const clear = clearSuggestions(values, found);
+  if (clear.length === 0) return refused("nothing is left to add");
+  let edited: Edit = { ok: true, values };
+  for (const one of clear) {
+    if (edited.ok) edited = addEntry(edited.values, one);
+  }
+  return edited;
+}
+
 /** Removes the one entry stored under exactly this key and label. */
 export function removeEntry(values: BalancerSettings, key: string, label: string): Edit {
   const projects = { ...values.projects };

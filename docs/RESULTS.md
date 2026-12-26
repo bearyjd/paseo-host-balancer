@@ -102,6 +102,8 @@ The screen was run again after its first review, for **Remove** with two keys fo
 
 Checked on 2026-12-26 in the 0.22.4 web app in a headless Chromium, with two separate Paseo 0.22.4 daemons on one machine, the second connected to the first and not in the project map. Seen: an agent on the second host waiting for an approval, one running on the first, an idle one, a press that opens an agent on the second host, a phone-width window, the second daemon stopped in the normal way (its agents left the list), killed (they stayed, with their age) and started again. Not checked: the desktop and mobile apps, and a screen beside a second machine.
 
+On the settings screen, with the same daemons and two shared repositories: **Add all** stored both in one save, and the one project the second daemon lacks was counted and listed.
+
 ## 0.2.0 checks
 
 | Check | Result |

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readShown, saveEdit, type SettingsApi, type Shown } from "../client/save.ts";
-import { addEntry, mappedPaths, mapEntries, removeEntry, setAutomatic, type Edit } from "../shared/map-edit.ts";
+import { addAll, addEntry, clearSuggestions, mappedPaths, mapEntries, removeEntry, setAutomatic, type Edit } from "../shared/map-edit.ts";
 import { createSettingsSchema } from "../shared/settings.ts";
 import type { BalancerSettings } from "../shared/types.ts";
 
@@ -192,4 +192,23 @@ test("nothing is written over invalid settings, or for a refused edit", async ()
   const refused = await saveEdit(fake.api, shown(), (current) => addEntry(current, add(["test"])));
   assert.match(refused.message, /Nothing was saved: this host already has an entry/);
   assert.equal(fake.writes.length, 0);
+});
+
+const found = (url: string, label: string, path: string, clear = true) => ({ url, labels: [label], path, clear });
+
+test("add all skips what is mapped under another form of the URL or needs a choice, and never replaces", () => {
+  const third = found("https://example.com/owner/third", "build", "/srv/third");
+  const all = [found(URL_KEY, "test", "/srv/new"), third, found("https://example.com/owner/two", "build", "/srv/2", false)];
+  assert.deepEqual(clearSuggestions(full(), all), [third]);
+  const added = values(addAll(full(), all));
+  assert.deepEqual(added.projects[SCP_KEY], full().projects[SCP_KEY]);
+  assert.equal(added.projects["https://example.com/owner/third"]!.build!.path, "/srv/third");
+  assert.equal(added.projects["https://example.com/owner/two"], undefined);
+  assert.equal(added.tuning.localPreference, 3);
+  assert.match(refusal(addAll(added, all)), /nothing is left/);
+});
+
+test("a host that cannot be in the map does not keep the others out", () => {
+  const all = [found(URL_KEY, "__proto__", "/srv/odd"), found(OTHER_KEY, "build", "/srv/other")];
+  assert.deepEqual(mapEntries(values(addAll(settings(), all)).projects).map(({ path }) => path), ["/srv/other"]);
 });

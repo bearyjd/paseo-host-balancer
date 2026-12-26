@@ -11,7 +11,7 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { addEntry, mappedPaths, mapEntries, removeEntry, setAutomatic, type Edit } from "../shared/map-edit.ts";
+import { addAll, addEntry, clearSuggestions, mappedPaths, mapEntries, removeEntry, setAutomatic, type Edit } from "../shared/map-edit.ts";
 import { errorText, redact } from "../shared/redact.ts";
 import { findReposRpc, type FoundRepos } from "../shared/rpc.ts";
 import { SETTINGS_ID } from "../shared/settings.ts";
@@ -33,6 +33,8 @@ export function SetupScreen({ theme }: PluginSurfaceProps) {
   const [busy, setBusy] = useState(false);
   /** The one entry whose removal is waiting for a second press. */
   const [confirming, setConfirming] = useState("");
+  /** The host whose missing repositories are listed. */
+  const [listing, setListing] = useState("");
   // State is too late to stop a second press in the same frame.
   const working = useRef(false);
 
@@ -88,6 +90,8 @@ export function SetupScreen({ theme }: PluginSurfaceProps) {
   const warning = { ...text, color: theme.colors.statusWarning };
   const values = shown?.status === "ready" ? shown.values : null;
   const entries = values ? mapEntries(values.projects) : [];
+  const suggestions = found?.ok ? found.suggestions : [];
+  const clear = values ? clearSuggestions(values, suggestions) : [];
 
   return (
     // Paseo scrolls and pads the page this is on.
@@ -156,6 +160,16 @@ export function SetupScreen({ theme }: PluginSurfaceProps) {
           {found?.ok && found.suggestions.length === 0 ? (
             <SettingsRow label="No repository with a usable origin is on both this host and a connected one" />
           ) : null}
+          {clear.length > 1 ? (
+            <SettingsAction
+              label={`Add all ${clear.length}`}
+              hint="Each repository below that has no entry yet and one checkout on that host. paseo.json commands stay not allowed."
+              actionLabel="Add all"
+              disabled={busy}
+              onPress={() => void change((current) => addAll(current, suggestions))}
+              testID="hb-setup-add-all"
+            />
+          ) : null}
           {found?.ok
             ? found.suggestions.map((suggestion) => {
                 const { url, path, serverId, labels } = suggestion;
@@ -194,6 +208,27 @@ export function SetupScreen({ theme }: PluginSurfaceProps) {
           Adding is not a test. The checkout is checked before each start there, and a wrong entry is refused then.
         </Text>
       </SettingsSection>
+
+      {found?.ok && found.missing.length > 0 ? (
+        <SettingsSection title="Missing on a connected host">
+          <SettingsCard>
+            {found.missing.map(({ host, serverId, repos, more }) => {
+              const open = listing === serverId;
+              const rest = more > 0 ? `\nand ${more} more` : "";
+              return (
+                <SettingsAction
+                  key={serverId}
+                  label={`${repos.length + more} on this host, not on ${host}`}
+                  {...(open ? { hint: `${repos.join("\n")}${rest}` } : {})}
+                  actionLabel={open ? "Hide" : "Show"}
+                  onPress={() => setListing(open ? "" : serverId)}
+                />
+              );
+            })}
+          </SettingsCard>
+          <Text style={muted}>To use one there, clone it on that host and add it to Paseo as a project. Then look again.</Text>
+        </SettingsSection>
+      ) : null}
     </View>
   );
 }
