@@ -47,6 +47,16 @@ The screen asks again 10 s after each answer (2 s while a host is still being re
 
 A host that cannot be read says why. When a read fails, the last reading stays with its age, and any reading older than 30 s is marked as old. Reading a remote host needs a path there, so a host without a project map entry is listed but not read, and neither is a daemon older than 0.22. A minimised window or a background tab keeps the screen on show, so it goes on asking. The screen names no repository, so it does not say whether a particular one may go to a host; the workspace panel does that.
 
+### Agents on every host
+
+Under the hosts, the same screen lists the open agents of every connected host, grouped as **Needs you** (an approval, or a failure or finished turn you have not seen), **Running** (also an agent that waits for its background work or for other agents) and **Idle**. Each row names the host, project, model and last change. Press one to open it on its own host.
+
+- It needs no project map entry, only a connected host. It reads and changes nothing.
+- The plugin holds one subscription for each host while a screen is on show, and releases it a minute after the last question. The screen asks the plugin every 3 s.
+- When a host is lost, its last known agents stay, dimmed, with their age. A daemon that is shut down in the normal way closes its agents first, so those leave the list.
+- Closed, archived and background agents are not listed, but a host's number of running agents counts background ones. At most 200 agents are read from one host at first, the latest changed first, and the screen says when there are more.
+- Titles, project names and models come from the other host's daemon. They are redacted by the same patterns as error text, and cut.
+
 Subscription usage is left out: the daemon can list it, and the app's own sidebar already shows it next to this screen.
 
 ## The app panel

@@ -98,6 +98,10 @@ Checked on 2026-12-24 in the web app in a headless Chromium, with the same two d
 
 The screen was run again after its first review, for **Remove** with two keys for one repository and for a second checkout on the same host. Covered by unit tests only: the choice of the key from `origin`, the match on a missing agent, the cut of long error texts, and what the reviews after that changed.
 
+## Agents on every host
+
+Checked on 2026-12-26 in the 0.22.4 web app in a headless Chromium, with two separate Paseo 0.22.4 daemons on one machine, the second connected to the first and not in the project map. Seen: an agent on the second host waiting for an approval, one running on the first, an idle one, a press that opens an agent on the second host, a phone-width window, the second daemon stopped in the normal way (its agents left the list), killed (they stayed, with their age) and started again. Not checked: the desktop and mobile apps, and a screen beside a second machine.
+
 ## 0.2.0 checks
 
 | Check | Result |

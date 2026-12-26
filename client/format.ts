@@ -1,6 +1,6 @@
 // What the panel shows, as plain functions so that they can be tested without an app.
 // Tests: tests/format.test.ts
-import { OLD_MS, type FleetHost, type HostRow, type Overview } from "../shared/rpc.ts";
+import { OLD_MS, type AgentHost, type AgentRow, type FleetHost, type HostRow, type Overview } from "../shared/rpc.ts";
 
 const gb = (mb: number) => (mb / 1024).toFixed(1);
 
@@ -98,4 +98,58 @@ export function activityLines(host: Pick<FleetHost, "agents" | "load" | "placedA
       : `${placedAgoMs.length} placement(s) in the last hour, the last ${ago(last + Math.max(0, sinceMs))}`,
   );
   return lines;
+}
+
+export interface ListedAgent extends AgentRow {
+  host: string;
+  serverId: string;
+  /** The row is the last one known of a host that is not followed now. */
+  old: boolean;
+}
+
+const NEED_ORDER = ["approval", "error", "finished"];
+
+/** Every agent once, under what it needs or does. Most urgent first, then the latest change first. */
+export function groupAgents(hosts: readonly AgentHost[]): { title: string; agents: ListedAgent[] }[] {
+  const all = hosts.flatMap((host) =>
+    host.agents.map((agent) => ({
+      ...agent,
+      host: host.isLocal ? `${host.name} (this host)` : host.name,
+      serverId: host.serverId,
+      old: host.state !== "live",
+    })),
+  );
+  const urgency = (agent: ListedAgent) => (agent.needs ? NEED_ORDER.indexOf(agent.needs) : 0);
+  all.sort((a, b) => urgency(a) - urgency(b) || (a.ageMs ?? Infinity) - (b.ageMs ?? Infinity) || 0);
+  const busy = (agent: ListedAgent) =>
+    agent.status === "running" || agent.status === "starting" || agent.waitingOn > 0;
+  return [
+    { title: "Needs you", agents: all.filter((agent) => agent.needs) },
+    { title: "Running", agents: all.filter((agent) => !agent.needs && busy(agent)) },
+    { title: "Idle", agents: all.filter((agent) => !agent.needs && !busy(agent)) },
+  ];
+}
+
+/** What an agent is doing or wants, in a word or two. */
+export function agentState(agent: Pick<AgentRow, "needs" | "status" | "waitingOn">): string {
+  if (agent.needs === "approval") return "Needs approval";
+  if (agent.needs === "error" || agent.status === "error") return "Failed";
+  if (agent.waitingOn > 0 && agent.status === "idle") return `Waiting on ${agent.waitingOn}`;
+  if (agent.needs === "finished") return "Finished";
+  if (agent.status === "starting") return "Starting";
+  return agent.status === "running" ? "Running" : "Idle";
+}
+
+export function agentDetail(agent: ListedAgent, sinceMs: number): string {
+  const age = agent.ageMs === null ? "" : ago(agent.ageMs + Math.max(0, sinceMs));
+  return [agent.host, agent.project, agent.model, age].filter(Boolean).join(" \u00b7 ");
+}
+
+/** Said above the list for each host whose agents may be missing or out of date. */
+export function agentTrouble(host: AgentHost, sinceMs: number): string | null {
+  if (host.state === "connecting") return `${host.name}: asking for its agents...`;
+  if (host.state === "live") return host.more ? `${host.name}: has more agents than are listed.` : null;
+  const known =
+    host.lostMs === null ? "Its agents are not known." : `Its agents are as of ${ago(host.lostMs + Math.max(0, sinceMs))}.`;
+  return `${host.name}: ${host.error ?? "cannot be followed"}. ${known}`;
 }
