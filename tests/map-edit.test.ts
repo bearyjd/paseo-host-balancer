@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readShown, saveEdit, type SettingsApi, type Shown } from "../client/save.ts";
-import { addEntry, mappedPaths, mapEntries, removeEntry, setAutomatic, type Edit } from "../shared/map-edit.ts";
+import { addAll, addEntry, clearSuggestions, mappedPaths, mapEntries, removeEntry, setAutomatic, type Edit } from "../shared/map-edit.ts";
 import { createSettingsSchema } from "../shared/settings.ts";
 import type { BalancerSettings } from "../shared/types.ts";
 
@@ -192,4 +192,23 @@ test("nothing is written over invalid settings, or for a refused edit", async ()
   const refused = await saveEdit(fake.api, shown(), (current) => addEntry(current, add(["test"])));
   assert.match(refused.message, /Nothing was saved: this host already has an entry/);
   assert.equal(fake.writes.length, 0);
+});
+
+test("add all skips what is mapped under another form of the URL, and never replaces", () => {
+  const found = [
+    { url: URL_KEY, labels: ["test"], path: "/srv/new", serverId: "t" },
+    { url: "https://example.com/owner/third", labels: ["build"], path: "/srv/third", serverId: "b" },
+  ];
+  assert.deepEqual(clearSuggestions(full().projects, found), [found[1]]);
+  const added = values(addAll(full(), found));
+  assert.deepEqual(added.projects[SCP_KEY], full().projects[SCP_KEY]);
+  assert.equal(added.projects["https://example.com/owner/third"]!.build!.path, "/srv/third");
+  assert.equal(added.tuning.localPreference, 3);
+  assert.match(refusal(addAll(added, found)), /nothing is left/);
+});
+
+test("two forms of one repository URL are added once", () => {
+  const found = [URL_KEY, `${URL_KEY}.git`].map((url) => ({ url, labels: ["build"], path: "/srv/a", serverId: "b" }));
+  assert.equal(clearSuggestions({}, found).length, 1);
+  assert.equal(mapEntries(values(addAll(settings(), found)).projects).length, 1);
 });

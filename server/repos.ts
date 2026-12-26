@@ -89,8 +89,10 @@ export async function findRepos(deps: Deps): Promise<FoundRepos> {
         if (unusable) return skip(unusable[1]);
         if (labels.length === 0) return skip("the host has no label");
         try {
-          const projects = (await remoteProjects(deps, serverId)).filter(({ key }) => local.has(key));
-          return [{ serverId, labels, name, projects }];
+          const listed = await remoteProjects(deps, serverId);
+          const there = new Set(listed.map(({ key }) => key));
+          const absent = [...local.keys()].filter((key) => !there.has(key)).map((key) => key.slice("remote:".length));
+          return [{ serverId, labels, name, absent, projects: listed.filter(({ key }) => local.has(key)) }];
         } catch (error) {
           return skip(`could not be read: ${errorText(error)}`);
         }
@@ -135,7 +137,15 @@ export async function findRepos(deps: Deps): Promise<FoundRepos> {
     if (suggestions.length > MAX_SUGGESTIONS) {
       skipped.push({ host: "all hosts", reason: `only ${MAX_SUGGESTIONS} suggestions are listed` });
     }
-    return { ok: true, suggestions: suggestions.slice(0, MAX_SUGGESTIONS), skipped };
+    const missing = hosts
+      .filter(({ absent }) => absent.length > 0)
+      .map(({ name, serverId, absent }) => ({
+        host: name,
+        serverId,
+        repos: absent.sort().slice(0, MAX_PER_HOST),
+        more: Math.max(0, absent.length - MAX_PER_HOST),
+      }));
+    return { ok: true, suggestions: suggestions.slice(0, MAX_SUGGESTIONS), skipped, missing };
   } catch (error) {
     return { ok: false, error: errorText(error).slice(0, MAX_REASON) };
   } finally {

@@ -109,6 +109,8 @@ export const findReposRpc = defineRpc({
       suggestions: z.array(repoSuggestionSchema),
       /** Hosts, or results, left out, and why. */
       skipped: z.array(z.object({ host: z.string(), reason: z.string() })),
+      /** Projects of this host that a connected one does not have. Named by the local daemon. */
+      missing: z.array(z.object({ host: z.string(), serverId: z.string(), repos: z.array(z.string()), more: z.number() })),
     }),
     z.object({ ok: z.literal(false), error: z.string() }),
   ]),

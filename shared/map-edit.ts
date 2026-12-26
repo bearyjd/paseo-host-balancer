@@ -46,6 +46,42 @@ export function addEntry(
   return { ok: true, values: { ...values, projects } };
 }
 
+interface Found {
+  url: string;
+  labels: readonly string[];
+  path: string;
+  serverId: string;
+}
+
+/**
+ * The suggestions that need no choice: the host has no entry for the repository yet, and only one
+ * checkout of it was found there.
+ */
+export function clearSuggestions<T extends Found>(projects: ProjectMap, found: readonly T[]): T[] {
+  const repoOn = ({ url, serverId }: Found) => JSON.stringify([serverId, normalizeRemoteUrl(url) ?? url]);
+  const checkouts = new Map<string, Set<string>>();
+  for (const one of found) checkouts.set(repoOn(one), (checkouts.get(repoOn(one)) ?? new Set()).add(one.path));
+  const taken = new Set<string>();
+  return found.filter((one) => {
+    const repo = repoOn(one);
+    if (taken.has(repo) || checkouts.get(repo)!.size > 1) return false;
+    if (mappedPaths(projects, one.url, one.labels).length > 0) return false;
+    taken.add(repo);
+    return true;
+  });
+}
+
+/** Adds every suggestion that needs no choice, in one change. All or nothing. */
+export function addAll(values: BalancerSettings, found: readonly Found[]): Edit {
+  const clear = clearSuggestions(values.projects, found);
+  if (clear.length === 0) return refused("nothing is left to add");
+  let edited: Edit = { ok: true, values };
+  for (const one of clear) {
+    if (edited.ok) edited = addEntry(edited.values, one);
+  }
+  return edited;
+}
+
 /** Removes the one entry stored under exactly this key and label. */
 export function removeEntry(values: BalancerSettings, key: string, label: string): Edit {
   const projects = { ...values.projects };

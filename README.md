@@ -109,6 +109,10 @@ Reading a remote host's load needs one background workspace there, titled `host-
 
 The screen suggests a git project that is on this host and on a connected one with the same project key. It asks each daemon for its project list: it scans no disk and runs no command on a remote host. The map key is made from the `origin` of the local checkout. A project that is a directory inside a repository is not suggested. `pick_host` looks for the repository your branch tracks, so if that is another one than `origin`, as in some forks, a start finds no entry. The two checkouts should use the same form of the `origin` URL and the same case: Paseo's key treats some forms as one repository that the start check does not, and then refuses. A host that is offline, older than 0.22, without a label or with a shared label, or that does not answer, is named with that reason. At most 100 suggestions are listed for one host and 200 in all.
 
+**Add all** appears when more than one repository can be added. In one save it adds each suggested repository that has no entry for that host yet. One with several checkouts on that host is left for you to choose. Like **Add**, it never allows `paseo.json` commands.
+
+**Missing on a connected host** counts the projects of this host that a connected one does not have, and lists up to 100 of them. Clone what you want there yourself, add it to Paseo on that host as a project, and look again.
+
 **Remove** asks once more, then takes that one entry out of the map. Nothing on a host is deleted. If the settings were changed elsewhere since the screen read them, nothing is saved and it shows them again.
 
 What the screen does not do:

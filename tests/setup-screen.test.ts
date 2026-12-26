@@ -17,7 +17,7 @@ const { outputText } = ts.transpileModule(readFileSync(new URL("../client/SetupS
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-async function openScreen(projects: object, suggestions: RepoSuggestion[] = [], answer: Record<string, () => object> = {}) {
+async function openScreen(projects: object, suggestions: RepoSuggestion[] = [], answer: Record<string, () => object> = {}, missing: object[] = []) {
   const cells: any[] = [];
   let cursor = 0;
   let tree: any;
@@ -52,7 +52,7 @@ async function openScreen(projects: object, suggestions: RepoSuggestion[] = [], 
     "@getpaseo/plugin/client": {
       useRpc: (contract: unknown) => async (input: unknown) =>
         contract === rpc.findReposRpc
-          ? (answer.find?.() ?? { ok: true, suggestions, skipped: [] })
+          ? (answer.find?.() ?? { ok: true, suggestions, skipped: [], missing })
           : (answer[contract as string]?.() ?? answers[contract as string]!(input)),
     },
     "@getpaseo/plugin/client/ui": {
@@ -211,4 +211,28 @@ test("a password in a key is not shown", async () => {
   const screen = await openScreen({ "https://me:s3cret@example.com/owner/repo": { build: { path: "/srv/a" } } });
   assert.ok(screen.row("Remove", "/srv/a"));
   assert.doesNotMatch(JSON.stringify(screen.rows()), /s3cret/);
+});
+
+test("add all saves once, leaves a repository with two checkouts, and is gone afterwards", async () => {
+  const at = (repo: string, path: string, serverId = "srv", label = "build") =>
+    ({ url: `https://example.com/owner/${repo}`, path, serverId, labels: [label] });
+  const found = [at("a", "/srv/a"), at("b", "/srv/b"), at("c", "/srv/c1"), at("c", "/srv/c2"), at("a", "/x/a", "srv2", "test")];
+  const screen = await openScreen({}, found);
+  await screen.press("Add all");
+  assert.equal(screen.writes.length, 1);
+  assert.deepEqual(mapEdit.mapEntries(screen.writes[0]!.projects).map(({ label, path }) => [label, path]), [
+    ["build", "/srv/a"], ["test", "/x/a"], ["build", "/srv/b"],
+  ]);
+  assert.ok(mapEdit.mapEntries(screen.writes[0]!.projects).every(({ allowScripts }) => !allowScripts));
+  assert.equal(screen.row("Add all"), undefined);
+  assert.ok(screen.row("Add", "/srv/c1"), "the choice is left to the person");
+});
+
+test("what a host lacks is counted, and listed on a press", async () => {
+  const lacks = { host: "build", serverId: "srv", repos: ["example.com/owner/x", "example.com/owner/y"], more: 3 };
+  const screen = await openScreen({}, [], {}, [lacks]);
+  assert.equal(screen.row("Show")!.label, "5 on this host, not on build");
+  assert.equal(screen.row("Show")!.hint, undefined);
+  await screen.press("Show");
+  assert.equal(screen.row("Hide")!.hint, "example.com/owner/x\nexample.com/owner/y\nand 3 more");
 });
