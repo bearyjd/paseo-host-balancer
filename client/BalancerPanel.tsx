@@ -8,6 +8,7 @@ import { errorText } from "../shared/redact.ts";
 import {
   overviewRpc,
   startRpc,
+  startsRpc,
   startStatusRpc,
   type HostRow,
   type Overview,
@@ -42,6 +43,7 @@ export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspac
   const readOverview = useRpc(overviewRpc);
   const start = useRpc(startRpc);
   const startStatus = useRpc(startStatusRpc);
+  const readStarts = useRpc(startsRpc);
   const hosts = useHosts();
 
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -83,6 +85,25 @@ export function BalancerPanel({ workspaceId, theme, navigation }: PluginWorkspac
   useEffect(() => {
     void refresh();
     return () => void latest.current++;
+  }, [workspaceId]);
+
+  // After the app itself was reloaded only the plugin still knows of a start.
+  useEffect(() => {
+    if (running.has(workspaceId)) return;
+    let open = true;
+    void (async () => {
+      try {
+        const { starts } = await readStarts({});
+        const mine = starts.find((one) => one.workspaceId === workspaceId && one.result === null);
+        // A press made meanwhile comes first.
+        if (!open || !mine || running.has(workspaceId)) return;
+        running.set(workspaceId, mine.requestId);
+        setJob({ requestId: mine.requestId, sent: true });
+      } catch {
+        // The panel works without it.
+      }
+    })();
+    return () => void (open = false);
   }, [workspaceId]);
 
   useEffect(() => {

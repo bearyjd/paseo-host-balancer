@@ -6,6 +6,7 @@ import {
   parseLoad,
   PROBE_METADATA_KEY,
   PROBE_WORKSPACE_TITLE,
+  providerProblem,
   readLocalLoad,
   readRemoteLoad,
   runRemoteCommand,
@@ -591,4 +592,11 @@ test("the real load script gives a reading through a real shell", async () => {
   assert.ok(reading.ok, JSON.stringify(reading));
   assert.ok(reading.load.cpus >= 1 && reading.load.memAvailableMb > 0);
   assert.equal(shell.killed(), 1);
+});
+
+test("a provider answer that holds an error says nothing about the provider", async () => {
+  const api = (answer: object) => ({ providers: { listAvailable: async () => answer } }) as unknown as PaseoApi;
+  assert.equal(await providerProblem(api({ providers: [], error: "boom" }), "claude"), null);
+  assert.match((await providerProblem(api({ providers: [], error: null }), "claude"))!, /not set up/);
+  assert.match((await providerProblem(api({ providers: [{ provider: "claude", available: false }] }), "claude"))!, /not available/);
 });

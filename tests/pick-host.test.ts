@@ -62,6 +62,8 @@ interface Options {
   listLimitMs?: number;
   /** Runs at every point a call reaches. May delay, throw or abort. */
   at?: (point: string) => unknown;
+  /** Agents running on this host, the caller included. */
+  running?: number;
 }
 
 const never = () => new Promise<never>(() => {});
@@ -142,6 +144,12 @@ function harness(options: Options = {}) {
 
   const remotes = options.remotes ?? [{ serverId: "srv-remote", label: "tower" }];
   const paseo = {
+    agents: {
+      list: async () => ({
+        entries: Array.from({ length: options.running ?? 1 }, () => ({ agent: { status: "running" } })),
+        pageInfo: { hasMore: false },
+      }),
+    },
     hosts: {
       list: async () => {
         await at("hosts");
@@ -740,4 +748,14 @@ test("a paseo.json with setup commands keeps work off a host that has not allowe
   const allowed = harness({ ...busyLocal, paseoJson, projects });
   assert.equal((await allowed.call()).result.target?.serverId, "srv-remote");
   assert.equal(allowed.made("worktree").length, 1);
+});
+
+test("the calling agent does not make its own host full, and other agents do", async () => {
+  // 8 CPUs with one agent for each 4: two besides the caller fill the host.
+  const roomy = await harness({ running: 2 }).call();
+  assert.equal(roomy.result.target!.serverId, "srv-local");
+  assert.doesNotMatch(roomy.text, /the limit for/);
+  const full = await harness({ running: 3 }).call();
+  assert.equal(full.result.target!.serverId, "srv-remote");
+  assert.match(full.text, /2 agent\(s\) running, and the limit for 8 CPUs is 2/);
 });

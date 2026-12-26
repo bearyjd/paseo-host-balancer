@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chooseHost, costOf } from "../server/score.ts";
+import { agentLimit, chooseHost, costOf } from "../server/score.ts";
 import { DEFAULT_TUNING, type Exclusion, type HostLoad, type HostReading } from "../shared/types.ts";
 
 const GB = 1024;
@@ -135,3 +135,60 @@ for (const cpus of [8, 20]) {
     assert.ok(placed.includes("id-a"), placed.join(", "));
   });
 }
+
+// ---------------------------------------------------------------------------------------------
+// What one task adds
+
+const withAgents = (host: HostReading, running: number | null): HostReading => ({ ...host, running });
+const ruled = (readings: HostReading[], rules: Parameters<typeof chooseHost>[4]) =>
+  chooseHost(readings, none, RULE, [], rules);
+
+test("a host has room for one agent for each four CPUs, and for one at least", () => {
+  assert.deepEqual([20, 8, 3].map((cpus) => agentLimit(cpus, DEFAULT_TUNING)), [5, 2, 1]);
+  assert.equal(agentLimit(8, { ...DEFAULT_TUNING, cpusPerAgent: 0 }), null);
+});
+
+test("a firm limit keeps a full host out, and nothing is chosen when all are full", () => {
+  const readings = [withAgents(local({ load1: 0 }), 2), withAgents(reading("a", { load1: 7 }), 1)];
+  const choice = ruled(readings, { limit: "firm" });
+  assert.equal(choice.chosen!.host.label, "a");
+  assert.match(choice.reason, /here \(2 agent\(s\) running, and the limit for 8 CPUs is 2\)/);
+  const none = ruled(readings.map((one) => withAgents(one, 2)), { limit: "firm" });
+  assert.equal(none.chosen, null);
+  assert.deepEqual(none.excluded.map(({ code }) => code), ["agent-limit", "agent-limit"]);
+});
+
+test("a soft limit gives way when every host is full, and an unknown number is not full", () => {
+  const readings = [withAgents(local(), 2), withAgents(reading("a", { load1: 7 }), 1)];
+  assert.equal(ruled(readings, { limit: "soft" }).chosen!.host.label, "a");
+  const full = ruled(readings.map((one) => withAgents(one, 9)), { limit: "soft" });
+  assert.equal(full.chosen!.host.label, "here");
+  assert.deepEqual(full.excluded, []);
+  assert.equal(ruled([withAgents(local(), null)], { limit: "firm" }).chosen!.host.label, "here");
+});
+
+test("a pinned host is taken at any cost and number of agents, but not without memory or the provider", () => {
+  const busy = withAgents(reading("a", { load1: 50 }), 9);
+  const choice = ruled([local(), busy], { limit: "firm", pin: "id-a" });
+  assert.equal(choice.chosen!.host.label, "a");
+  assert.match(choice.reason, /as you asked\.$/, "the other hosts need no reason");
+
+  const low = ruled([local(), reading("a", { memAvailableMb: 100 })], { limit: "firm", pin: "id-a" });
+  assert.equal(low.chosen, null);
+  assert.match(low.reason, /the host you chose does not qualify\. Skipped a \(100 MB/);
+  const bare = ruled([{ ...busy, noProvider: "no claude there" }], { pin: "id-a" });
+  assert.match(bare.reason, /no claude there/);
+  assert.match(ruled([local()], { pin: "id-gone" }).reason, /the host you chose is not connected/);
+});
+
+test("a host without the provider is passed over", () => {
+  const choice = ruled([{ ...local(), noProvider: "not set up there" }, reading("a", { load1: 7 })], {});
+  assert.equal(choice.chosen!.host.label, "a");
+  assert.equal(choice.excluded[0]!.code, "no-provider");
+});
+
+test("extra load counts by CPU, so a large task leans to the larger host", () => {
+  const readings = [local({ cpus: 8 }), reading("big", { cpus: 32, load1: 0 })];
+  assert.equal(ruled(readings, {}).chosen!.host.label, "here");
+  assert.equal(ruled(readings, { extra: () => 2 }).chosen!.host.label, "big");
+});

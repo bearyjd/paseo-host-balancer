@@ -29,21 +29,43 @@ export const hostRowSchema = z.object({
   cost: z.number().nullable(),
   /** Recent placements counted into the cost. */
   recent: z.number(),
-  /** Why this host cannot take work from this workspace. Null when it can. */
+  /** Why this host cannot take this work. Null when it can. */
   reason: z.string().nullable(),
+  /** Agents running or starting there, and how many may. Null when not known, or without a limit. */
+  running: z.number().nullable(),
+  limit: z.number().nullable(),
 });
 export type HostRow = z.infer<typeof hostRowSchema>;
+
+export const taskSize = z.enum(["small", "normal", "large"]);
+
+/** "provider/model", as Paseo takes it. */
+const providerModel = z.string().trim().regex(/^[^/\s]+\/\S+$/).max(200);
+
+/** What work it is about: a workspace's own checkout, or a project, whose work gets a new worktree. */
+const source = { workspaceId: id.optional(), projectId: id.optional() };
+const oneSource = (input: { workspaceId?: string | undefined; projectId?: string | undefined }) =>
+  (input.workspaceId === undefined) !== (input.projectId === undefined);
+const ONE_SOURCE = "give either workspaceId or projectId";
+const wishes = {
+  size: taskSize.optional(),
+  /** serverId of the one host to use. */
+  pin: id.optional(),
+};
 
 export const overviewRpc = defineRpc({
   name: "overview",
   /** The same request id waits for the same read. */
-  input: z.strictObject({ requestId, workspaceId: id }),
+  input: z
+    .strictObject({ requestId, ...source, ...wishes, provider: providerModel.optional() })
+    .refine(oneSource, ONE_SOURCE),
   output: z.discriminatedUnion("ok", [
     z.object({
       ok: z.literal(true),
       hosts: z.array(hostRowSchema),
       /** The host a start would use now, and why. Null when no host qualifies. */
       picked: z.string().nullable(),
+      pickedId: z.string().nullable(),
       reason: z.string(),
     }),
     /** pending: the read is not finished, so ask again with the same request id. */
@@ -54,15 +76,17 @@ export type Overview = z.infer<typeof overviewRpc.output>;
 
 export const startRpc = defineRpc({
   name: "start",
-  input: z.strictObject({
-    requestId,
-    workspaceId: id,
-    prompt: z.string().trim().min(1).max(20_000),
-    /** "provider/model", as Paseo takes it. */
-    provider: z.string().trim().regex(/^[^/\s]+\/\S+$/).max(200),
-    /** Left out, the provider's default applies. */
-    modeId: z.string().trim().min(1).max(100).optional(),
-  }),
+  input: z
+    .strictObject({
+      requestId,
+      ...source,
+      ...wishes,
+      prompt: z.string().trim().min(1).max(20_000),
+      provider: providerModel,
+      /** Left out, the provider's default applies. */
+      modeId: z.string().trim().min(1).max(100).optional(),
+    })
+    .refine(oneSource, ONE_SOURCE),
   output: z.object({ requestId: z.string() }),
 });
 
@@ -87,6 +111,45 @@ export const startStatusRpc = defineRpc({
   ]),
 });
 export type StartStatus = z.infer<typeof startStatusRpc.output>;
+
+export const startEntrySchema = z.object({
+  requestId: z.string(),
+  /** The first line of the task. */
+  title: z.string(),
+  workspaceId: z.string().nullable(),
+  projectId: z.string().nullable(),
+  ageMs: z.number(),
+  /** Null while it runs. */
+  result: startResultSchema.nullable(),
+});
+export type StartEntry = z.infer<typeof startEntrySchema>;
+
+/** The starts this plugin still knows, newest first, so that an app opened again finds its own. */
+export const startsRpc = defineRpc({
+  name: "starts",
+  input: z.strictObject({}),
+  output: z.object({ starts: z.array(startEntrySchema) }),
+});
+
+const choice = z.object({ id: z.string(), label: z.string() });
+export const taskOptionsSchema = z.object({
+  /** Git projects of this host. */
+  projects: z.array(choice),
+  providers: z.array(
+    z.object({ id: z.string(), label: z.string(), models: z.array(choice), modes: z.array(choice), defaultModeId: z.string().nullable() }),
+  ),
+});
+export type TaskOptions = z.infer<typeof taskOptionsSchema>;
+
+/** What the New task form offers, from this host's own daemon. */
+export const taskOptionsRpc = defineRpc({
+  name: "task-options",
+  input: z.strictObject({}),
+  output: z.discriminatedUnion("ok", [
+    taskOptionsSchema.extend({ ok: z.literal(true) }),
+    z.object({ ok: z.literal(false), error: z.string() }),
+  ]),
+});
 
 const repoSuggestionSchema = z.object({
   /** The map key to store. */

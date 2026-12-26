@@ -448,7 +448,11 @@ test("a reading is marked old by its age at the answer plus the time since", () 
 // The screen
 
 const openScreen = (answer: () => Promise<rpc.Fleet>, compact = false) =>
-  openComponent<rpc.Fleet>("HostsScreen", answer, { layout: { compact } }, { "./AgentList.tsx": { AgentList: "AgentList" } });
+  openComponent<rpc.Fleet>("HostsScreen", answer, { layout: { compact } }, {
+    "./AgentList.tsx": { AgentList: "AgentList" },
+    "./NewTask.tsx": { NewTask: "NewTask" },
+    "./StartList.tsx": { StartList: "StartList" },
+  });
 
 async function fleetOf(checking = false): Promise<rpc.Fleet> {
   const rows = await hosts({ far: {} }).read();

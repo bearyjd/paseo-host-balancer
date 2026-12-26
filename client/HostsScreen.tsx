@@ -1,12 +1,15 @@
 // The sidebar screen: every host side by side, and under them the agents of all of them. It asks the
-// plugin again while it is on show and stops when it is not. It only reads.
+// plugin again while it is on show and stops when it is not. Only the New task form
+// starts anything.
 import { useRpc, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { ScrollView, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
-import { Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { errorText } from "../shared/redact.ts";
 import { fleetRpc, type FleetHost } from "../shared/rpc.ts";
 import { AgentList } from "./AgentList.tsx";
+import { NewTask } from "./NewTask.tsx";
+import { StartList } from "./StartList.tsx";
 import { activityLines, ago, hostTitle, loadLines, readingAge } from "./format.ts";
 import { usePolling } from "./poll.ts";
 
@@ -33,6 +36,7 @@ export function HostsScreen({ theme, layout, navigation }: PluginScreenProps) {
   const [seen, setSeen] = useState<{ hosts: FleetHost[]; at: number } | null>(null);
   const [trouble, setTrouble] = useState("");
   const [now, setNow] = useState(Date.now);
+  const [adding, setAdding] = useState(false);
   const root = useRef<View>(null);
 
   usePolling(root, async (open) => {
@@ -102,6 +106,16 @@ export function HostsScreen({ theme, layout, navigation }: PluginScreenProps) {
   return (
     <View ref={root} collapsable={false} style={{ flex: 1 }}>
       <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }} contentContainerStyle={{ padding: 16, gap: 12 }}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setAdding(!adding)}
+          style={{ alignSelf: "flex-start", borderRadius: 8, paddingVertical: 8, paddingHorizontal: 14, backgroundColor: adding ? colors.surface2 : colors.accent }}
+          testID="hb-add-task"
+        >
+          <Text style={{ ...text, color: adding ? colors.foreground : colors.accentForeground }}>{adding ? "Close" : "New task"}</Text>
+        </Pressable>
+        {adding ? <NewTask theme={theme} onStarted={() => setAdding(false)} /> : null}
+        <StartList root={root} theme={theme} navigation={navigation} />
         {seen === null && !trouble ? <Text style={muted}>Reading the hosts...</Text> : null}
         {trouble ? (
           <Text style={{ ...text, color: colors.statusDanger }} testID="hb-fleet-error">

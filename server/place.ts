@@ -26,6 +26,7 @@ import type {
   CreatedResource,
   LeftBehind,
   LocalPlacementInput,
+  LocalWorktreeInput,
   PaseoApi,
   PlaceDeps,
   PlacementFailure,
@@ -813,6 +814,59 @@ export async function placeLocal(
       agentId: agent.id,
       steps: ledger.steps,
     };
+  } catch (error) {
+    return fail(deps, paseo, ledger, error, signal);
+  }
+}
+
+/**
+ * A new worktree of the project's checkout on this host, on a branch of its own cut from baseRef, then
+ * the agent in it. Creating it runs the repository's worktree.setup, as for any worktree the user makes
+ * in the app. On failure the worktree is archived, never forced. Such a start has no record, so a
+ * plugin that stops in the middle leaves what it made.
+ */
+export async function placeLocalWorktree(
+  deps: PlaceDeps,
+  input: LocalWorktreeInput,
+  signal: AbortSignal,
+): Promise<PlacementResult> {
+  const ledger = newLedger();
+  const { paseo, clock } = deps;
+  const { serverId, cwd, baseRef, title } = input;
+  try {
+    const workspace = await step(clock, ledger.steps, "worktree", async () => {
+      const id = `wks_${randomBytes(8).toString("hex")}`;
+      const unique = `${WORKTREE_PREFIX}${randomBytes(6).toString("hex")}`;
+      const wanted: CreatedResource = { kind: "workspace", id, serverId };
+      deps.log?.(`creating workspace ${id} (worktree ${unique}) on the local host`);
+      const handle = await creating(
+        clock,
+        ledger,
+        wanted,
+        signal,
+        () =>
+          paseo.workspaces.create({
+            workspaceId: id,
+            source: {
+              kind: "worktree",
+              cwd,
+              action: "branch-off",
+              refName: baseRef,
+              branchName: unique,
+              worktreeSlug: unique,
+            },
+            title,
+            metadata: { [NONCE_KEY]: unique },
+          }),
+        () => findWorkspace(paseo, id, unique),
+      );
+      ledger.created.push({ ...wanted, id: handle.id });
+      return handle;
+    });
+    const agent = await startAgent(deps, paseo, ledger, serverId, signal, input.agent, undefined, (options) =>
+      workspace.agents.create(options),
+    );
+    return { ok: true, serverId, workspaceId: workspace.id, agentId: agent.id, steps: ledger.steps };
   } catch (error) {
     return fail(deps, paseo, ledger, error, signal);
   }

@@ -29,12 +29,12 @@ Fixed after the version was set to 0.2.0, with the same note:
 | Low | A leftover workspace whose agent you archived was archived by a later run, files that git ignores included. | A workspace that holds an agent, archived or not, is left alone. |
 | Low | The daemon does not list an agent whose provider is not registered, so the workspace of a leftover start could look empty. | It is kept when the daemon does not list the agent the record names. |
 | Low | After a failed start, the answer said a workspace was archived while the host still listed it. | It is reported as not archived. |
+| Medium | Restarting or reloading the app forgot a running start without saying so. | The panel asks the plugin for the running start of its workspace, and the Hosts screen lists them all. Seen live. |
 
 Open:
 
 | Severity | Finding |
 | --- | --- |
-| Medium | Restarting or reloading the app forgets a running start without saying so. |
 | Low | Archiving runs the `worktree.teardown` of the file then in the worktree, which the agent may have changed. |
 | Low | The mapped checkout can change between its check and the create. |
 | Low | A dry run does not look at the remote checkout. |
@@ -103,6 +103,20 @@ The screen was run again after its first review, for **Remove** with two keys fo
 Checked on 2026-12-26 in the 0.22.4 web app in a headless Chromium, with two separate Paseo 0.22.4 daemons on one machine, the second connected to the first and not in the project map. Seen: an agent on the second host waiting for an approval, one running on the first, an idle one, a press that opens an agent on the second host, a phone-width window, the second daemon stopped in the normal way (its agents left the list), killed (they stayed, with their age) and started again. Not checked: the desktop and mobile apps, and a screen beside a second machine.
 
 On the settings screen, with the same daemons and two shared repositories: **Add all** stored both in one save, and the one project the second daemon lacks was counted and listed.
+
+## New task
+
+Checked on 2026-12-26 with the same two daemons on one machine, in the web app:
+
+| Case | Result |
+| --- | --- |
+| A start with the best host chosen | It ran on the local host in a new worktree at the commit of `main`. |
+| The second host chosen by name, and the app reloaded 0.7 s after the press | It ran on the second host in a new worktree. The list of starts showed it after the reload. |
+| An untracked file in the project, with the second host chosen by name | Nothing started, and the reason was shown. |
+| `cpusPerAgent` 20 with one agent running on the local host | The local host was passed over for being full, and the second was chosen. |
+| A start from the panel with a fetch slowed to 14 s, and the app loaded again meanwhile | The panel showed "Starting..." and then the outcome. |
+
+Unit tests only: a missing provider, all hosts full, a cancelled local start, and a start request that fails. Not checked: a second machine, the desktop and mobile apps.
 
 ## 0.2.0 checks
 

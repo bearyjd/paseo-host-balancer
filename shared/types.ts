@@ -139,7 +139,13 @@ export interface Tuning {
   minAvailableMb: number;
   /** One deadline for a whole load probe of one host. */
   probeDeadlineMs: number;
+  /** A host is full with one running agent for each of this many CPUs. 0 means no limit. */
+  cpusPerAgent: number;
 }
+
+/** How much work a task is expected to be, as a multiple of recentPlacementLoad. */
+export const TASK_WEIGHT = Object.freeze({ small: 0.5, normal: 1, large: 3 });
+export type TaskSize = keyof typeof TASK_WEIGHT;
 
 export const DEFAULT_TUNING: Readonly<Tuning> = Object.freeze({
   memoryWeight: 0.5,
@@ -149,6 +155,7 @@ export const DEFAULT_TUNING: Readonly<Tuning> = Object.freeze({
   localPreference: 0.25,
   minAvailableMb: 2048,
   probeDeadlineMs: 5000,
+  cpusPerAgent: 4,
 });
 
 export interface ProjectHost {
@@ -206,6 +213,10 @@ export type LoadReading =
 export interface HostReading {
   host: HostRef;
   reading: LoadReading;
+  /** Agents running or starting there. Null or absent when not known. */
+  running?: number | null;
+  /** Why the wanted provider cannot be used there. Null or absent when it can, or is not known. */
+  noProvider?: string | null;
 }
 
 export type ExclusionCode =
@@ -217,7 +228,11 @@ export type ExclusionCode =
   | "missing-tools"
   | "scripts-not-allowed"
   | "no-reading"
-  | "low-memory";
+  | "low-memory"
+  | "no-provider"
+  | "agent-limit"
+  /** Another host was asked for by name. */
+  | "not-pinned";
 
 /** Why a host was not considered. Every excluded host is named in the answer. */
 export interface Exclusion {
@@ -249,10 +264,19 @@ export interface Choice {
 export interface RecentPlacements {
   /** Placements on this host younger than windowMs. */
   count(serverId: string, windowMs: number): number;
+  /** The same placements, each counted by its task's weight. */
+  weight(serverId: string, windowMs: number): number;
   /** How long ago each placement kept for this host was made, newest first. At most an hour. */
   ages(serverId: string): number[];
   /** Records one placement now. The returned function takes it back, once, if nothing started. */
-  record(serverId: string): () => void;
+  record(serverId: string, weight?: number): () => void;
+  /** Marks a start on this host as under way. The returned function says that it ended. */
+  begin(serverId: string): () => void;
+  /**
+   * Starts under way there, and those that ended at `since` or later: a list of agents asked for at
+   * `since` may lack their agents.
+   */
+  starting(serverId: string, since: number): number;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -364,6 +388,17 @@ export interface RemotePlacementInput extends PrepareInput {
   agent: AgentSpec;
   /** The calling agent, when the new agent should belong to it. */
   parent?: AgentAddress;
+}
+
+/** A start on this host in a worktree of its own, for a task that no workspace asked for. */
+export interface LocalWorktreeInput {
+  serverId: string;
+  /** The project's checkout, from the daemon. */
+  cwd: string;
+  /** Full ref of the branch to start from. */
+  baseRef: string;
+  title: string;
+  agent: AgentSpec;
 }
 
 export interface LocalPlacementInput {

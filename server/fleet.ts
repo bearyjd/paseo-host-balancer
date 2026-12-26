@@ -5,7 +5,7 @@
 import { errorText } from "../shared/redact.ts";
 import type { Deps, HostDirectory, HostLoad, LoadReading, MappedPath, PaseoApi } from "../shared/types.ts";
 import type { Fleet, FleetHost } from "../shared/rpc.ts";
-import { readLocalLoad, readRemoteLoad } from "./load.ts";
+import { countRunning, readLocalLoad, readRemoteLoad } from "./load.ts";
 import { LIST_HOSTS_TIMEOUT_MS, type PickDeps } from "./pick-host.ts";
 import { bounded } from "./place.ts";
 import { canArchiveSafely, knownHosts, probeTargets, unusableHost } from "./project-map.ts";
@@ -20,8 +20,6 @@ export const REREAD_MS = 8000;
 export const RETRY_MS = 30_000;
 /** How long one request waits for reads under way. The screen asks again while some are. */
 const WAIT_MS = 4000;
-/** One page of running agents. Beyond it the screen says there are more. */
-const AGENT_PAGE = 200;
 /** Text from a remote daemon that reaches the screen is cut here. */
 const MAX_TEXT = 300;
 
@@ -42,18 +40,6 @@ interface HostState {
   /** When the latest read ended. Null before the first. */
   endedAt: number | null;
   flight: Promise<void> | null;
-}
-
-/** Reads only, and returns a number: nothing else of another host's agents is kept. */
-async function countRunning(api: PaseoApi): Promise<Agents> {
-  const { entries, pageInfo } = await api.agents.list({
-    includeBackground: true,
-    filter: { statuses: ["running"], includeBackground: true },
-    page: { limit: AGENT_PAGE },
-  });
-  const running = entries.filter((entry) => entry.agent.status === "running").length;
-  // The reply is not validated on the way here, and one wrong type would refuse the whole answer.
-  return { running: Math.min(running, AGENT_PAGE), more: pageInfo.hasMore === true || running > AGENT_PAGE };
 }
 
 /** A host as listed: what to read it with, or why it is not read. */
@@ -213,7 +199,7 @@ export function createFleetMonitor(options: { waitMs?: number } = {}) {
             : null;
         // A setting can be large enough to overflow, and the answer's schema refuses Infinity.
         const current = load && !error && now - state!.loadAt <= OLD_MS;
-        const cost = current ? costOf(load, recent, tuning) : null;
+        const cost = current ? costOf(load, deps.recent.weight(host.serverId, tuning.recentWindowMs), tuning) : null;
         const unused = [host.unused, low].filter(Boolean).join("; ");
         return {
           serverId: host.serverId.slice(0, MAX_TEXT),
