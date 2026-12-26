@@ -8,17 +8,15 @@ import type { Clock, RecentPlacements } from "../shared/types.ts";
  * call the returned release function when nothing was started. A dry run records nothing.
  */
 export function createRecentPlacements(clock: Clock): RecentPlacements {
-  const placements = new Set<{ serverId: string; at: number }>();
+  const placements = new Set<{ serverId: string; at: number; weight: number }>();
+  const within = (serverId: string, windowMs: number) => {
+    const now = clock.now();
+    return [...placements].filter((one) => one.serverId === serverId && now - one.at < windowMs);
+  };
   return {
     // Counting removes nothing: a later call may ask with a longer window.
-    count(serverId, windowMs) {
-      const now = clock.now();
-      let found = 0;
-      for (const placement of placements) {
-        if (placement.serverId === serverId && now - placement.at < windowMs) found += 1;
-      }
-      return found;
-    },
+    count: (serverId, windowMs) => within(serverId, windowMs).length,
+    weight: (serverId, windowMs) => within(serverId, windowMs).reduce((sum, one) => sum + one.weight, 0),
     ages(serverId) {
       const now = clock.now();
       return [...placements]
@@ -26,12 +24,12 @@ export function createRecentPlacements(clock: Clock): RecentPlacements {
         .map((placement) => now - placement.at)
         .sort((a, b) => a - b);
     },
-    record(serverId) {
+    record(serverId, weight = 1) {
       const now = clock.now();
       for (const placement of placements) {
         if (now - placement.at >= MAX_RECENT_WINDOW_MS) placements.delete(placement);
       }
-      const placement = { serverId, at: now };
+      const placement = { serverId, at: now, weight };
       placements.add(placement);
       // Deleting this one object makes a second call do nothing.
       return () => void placements.delete(placement);

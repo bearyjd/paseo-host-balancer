@@ -10,7 +10,8 @@ import { createStartRecords, defaultRecordsDirectory } from "./server/records.ts
 import { createRecovery } from "./server/recover.ts";
 import { findRepos } from "./server/repos.ts";
 import { runCommand, systemClock } from "./server/system.ts";
-import { agentsRpc, findReposRpc, fleetRpc, overviewRpc, startRpc, startStatusRpc } from "./shared/rpc.ts";
+import { readTaskOptions } from "./server/task-options.ts";
+import { agentsRpc, findReposRpc, fleetRpc, overviewRpc, startRpc, startsRpc, startStatusRpc, taskOptionsRpc } from "./shared/rpc.ts";
 import { createSettingsDefinition } from "./shared/settings.ts";
 
 export default function contribute(server: PluginServerContext) {
@@ -74,6 +75,8 @@ export default function contribute(server: PluginServerContext) {
     void recovery.start(paseo);
     return findRepos({ ...deps, paseo });
   });
+  server.handle(startsRpc, () => ({ starts: jobs.list(systemClock) }));
+  server.handle(taskOptionsRpc, (_, { paseo }) => readTaskOptions({ clock: systemClock, paseo }));
   server.handle(startStatusRpc, ({ requestId }) => jobs.status(requestId));
   return () => {
     recovery.stop();

@@ -70,6 +70,14 @@ async function currentBranch(git: Git["git"]): Promise<{ ref: string; branch: st
   return { ref, branch: ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : null };
 }
 
+/** The full ref of the branch checked out in cwd. Throws when there is none, or git does not answer. */
+export async function checkedOutBranch(deps: Pick<Deps, "run">, cwd: string, signal: AbortSignal): Promise<string> {
+  const { git } = gitIn(deps, cwd, signal);
+  const { ref, branch } = await currentBranch(git);
+  if (branch === null) throw new Error("the project's checkout is on no branch");
+  return ref;
+}
+
 /** The upstream of a branch, and the repository it is in. */
 async function findUpstream(config: Git["config"], branch: string | null) {
   // As git does when a key is set more than once: the last remote, but the first merge ref.

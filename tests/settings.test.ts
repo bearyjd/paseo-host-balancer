@@ -22,6 +22,7 @@ test("an empty value gives the defaults from the placement rules", () => {
     localPreference: 0.25,
     minAvailableMb: 2048,
     probeDeadlineMs: 5000,
+    cpusPerAgent: 4,
   });
 });
 

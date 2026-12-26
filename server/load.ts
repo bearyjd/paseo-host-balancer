@@ -400,3 +400,27 @@ export async function readRemoteLoad(
     else opening?.then((client) => client.dispose()).catch(ignore);
   }
 }
+
+/** One page of running agents. Beyond it a reader is told there are more. */
+const AGENT_PAGE = 200;
+
+/** Agents running or starting. Reads only, and returns a number: nothing else of another host's agents is kept. */
+export async function countRunning(api: PaseoApi): Promise<{ running: number; more: boolean }> {
+  const { entries, pageInfo } = await api.agents.list({
+    includeBackground: true,
+    filter: { statuses: ["running", "initializing"], includeBackground: true },
+    page: { limit: AGENT_PAGE },
+  });
+  const running = entries.filter((entry) => entry.agent.status === "running" || entry.agent.status === "initializing").length;
+  // The reply is not validated on the way here, and one wrong type would refuse the whole answer.
+  return { running: Math.min(running, AGENT_PAGE), more: pageInfo.hasMore === true || running > AGENT_PAGE };
+}
+
+/** Why provider cannot be used on the host `api` talks to. Null when it can, or when the host does not say. */
+export async function providerProblem(api: PaseoApi, provider: string): Promise<string | null> {
+  const { providers } = await api.providers.listAvailable();
+  if (!Array.isArray(providers)) return null;
+  const found = providers.find((one) => one?.provider === provider);
+  if (!found) return `the provider "${provider}" is not set up there`;
+  return found.available === false ? `the provider "${provider}" is not available there` : null;
+}

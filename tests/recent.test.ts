@@ -44,3 +44,12 @@ test("release takes back its own placement, once", () => {
   release();
   assert.equal(recent.count("a", 120_000), 1);
 });
+
+test("placements are weighed by their task, and counted as one each", () => {
+  const { recent } = setup();
+  recent.record("a", 3);
+  const release = recent.record("a", 0.5);
+  assert.deepEqual([recent.count("a", 1000), recent.weight("a", 1000)], [2, 3.5]);
+  release();
+  assert.deepEqual([recent.count("a", 1000), recent.weight("a", 1000), recent.weight("b", 1000)], [1, 3, 0]);
+});

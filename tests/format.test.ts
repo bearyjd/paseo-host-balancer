@@ -19,6 +19,8 @@ const row: HostRow = {
   cost: 0.4375,
   recent: 1,
   reason: null,
+  running: null,
+  limit: null,
 };
 
 test("a host's readings are shown in full", () => {

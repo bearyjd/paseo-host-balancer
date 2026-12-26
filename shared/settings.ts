@@ -23,6 +23,7 @@ const tuningSchema = z.strictObject({
   localPreference: amount(DEFAULT_TUNING.localPreference),
   minAvailableMb: amount(DEFAULT_TUNING.minAvailableMb),
   probeDeadlineMs: duration(DEFAULT_TUNING.probeDeadlineMs, MAX_PROBE_DEADLINE_MS),
+  cpusPerAgent: amount(DEFAULT_TUNING.cpusPerAgent),
 });
 
 const isPlainAbsolutePath = (path: string) =>

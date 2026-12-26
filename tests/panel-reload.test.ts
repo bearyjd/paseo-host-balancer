@@ -15,7 +15,7 @@ const { outputText } = ts.transpileModule(readFileSync(new URL("../client/Balanc
 type Answer = () => object;
 
 /** Evaluates the panel afresh and mounts it. */
-function openPanel(workspaceId: string, status: Answer, send?: Answer) {
+function openPanel(workspaceId: string, status: Answer, send?: Answer, known: object[] = []) {
   const cells: any[] = [];
   let cursor = 0;
   let effects: (() => void)[] = [];
@@ -48,6 +48,7 @@ function openPanel(workspaceId: string, status: Answer, send?: Answer) {
     [rpc.overviewRpc, () => ({ ok: false, error: "not read in this test" })],
     [rpc.startRpc, send ?? (() => ({ requestId: `sent-${++starts}` }))],
     [rpc.startStatusRpc, status],
+    [rpc.startsRpc, () => ({ starts: known })],
   ]);
   const jsx = (type: unknown, props: object) => ({ type, props });
   const modules: Record<string, unknown> = {
@@ -182,4 +183,19 @@ test("a panel opened while the request is in flight warns when it then fails", a
   await new Promise((resolve) => setTimeout(resolve, 1200));
   assert.match(after.shown("hb-send-failed"), /timed out.*every host/);
   after.close();
+});
+
+test("after the app itself was reloaded, the panel finds the running start of its workspace", async () => {
+  const start = (workspaceId: string, requestId: string, result: object | null) => ({ workspaceId, requestId, result });
+  const elsewhere = openPanel("wks_app", done, undefined, [start("wks_other", "r-1", null), start("wks_app", "r-2", {})]);
+  await elsewhere.settle();
+  await elsewhere.settle();
+  assert.equal(elsewhere.shown("hb-result"), "", "another workspace's start and a finished one are not its own");
+  elsewhere.close();
+
+  const panel = openPanel("wks_app", done, undefined, [start("wks_app", "r-3", null)]);
+  await panel.settle();
+  await panel.settle();
+  assert.match(panel.shown("hb-result"), /started/);
+  panel.close();
 });

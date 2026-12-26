@@ -13,7 +13,7 @@ const compiled = (file: string) =>
 /** Runs client/<name>.tsx and the hooks it imports. `stubs` replaces what it imports besides. */
 export function openComponent<Answer>(
   name: string,
-  answer: () => Promise<Answer>,
+  answer: (contract: unknown, input: any) => Promise<Answer>,
   props: Record<string, unknown> = {},
   stubs: Record<string, unknown> = {},
 ) {
@@ -43,14 +43,19 @@ export function openComponent<Answer>(
       const i = cursor++;
       if (!(i in cells)) cells[i] = typeof initial === "function" ? initial() : initial;
       const set = (next: any) => {
-        cells[i] = next;
+        cells[i] = typeof next === "function" ? next(cells[i]) : next;
         queueMicrotask(render);
       };
       return [cells[i], set];
     },
-    useEffect(run: () => any) {
+    useEffect(run: () => any, deps: unknown[]) {
       const i = cursor++;
-      if (!cells[i]) effects.push(() => (cells[i] = { cleanup: run() }));
+      const last = cells[i];
+      if (last && deps.every((dep, j) => dep === last.deps[j])) return;
+      effects.push(() => {
+        last?.cleanup?.();
+        cells[i] = { deps, cleanup: run() };
+      });
     },
   };
   const jsx = (type: unknown, props: object, key?: string) => ({ type, props, key });
@@ -59,15 +64,15 @@ export function openComponent<Answer>(
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "Fragment" },
     "react-native": { Text: "Text", View: "View", Pressable: "Pressable" },
     "@getpaseo/plugin/client": {
-      useRpc: () => {
+      useRpc: (contract: unknown) => {
         const mine = current;
-        return () => {
+        return (input: unknown) => {
           asked += 1;
-          return mine();
+          return mine(contract, input);
         };
       },
     },
-    "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView", SidebarRow: "SidebarRow" },
+    "@getpaseo/plugin/client/ui": { ScrollView: "ScrollView", SidebarRow: "SidebarRow", TextInput: "TextInput" },
     "./format.ts": format,
     "../shared/redact.ts": redact,
     "../shared/rpc.ts": rpc,
@@ -109,7 +114,7 @@ export function openComponent<Answer>(
     timers,
     asked: () => asked,
     hide: (value: boolean) => (hidden = value),
-    reconnect(next: () => Promise<Answer>) {
+    reconnect(next: typeof answer) {
       current = next;
       render();
     },

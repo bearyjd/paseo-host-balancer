@@ -100,6 +100,36 @@ export function activityLines(host: Pick<FleetHost, "agents" | "load" | "placedA
   return lines;
 }
 
+export interface RankedRow {
+  serverId: string;
+  name: string;
+  picked: boolean;
+  usable: boolean;
+  detail: string;
+}
+
+/** The hosts for one task: the one a start would take, then the others it could, then the rest with why not. */
+export function hostOrder(overview: Extract<Overview, { ok: true }>): RankedRow[] {
+  return overview.hosts
+    .flatMap((host) => {
+      if (host.serverId === null) return [];
+      const picked = host.serverId === overview.pickedId;
+      const { load, running, limit } = host;
+      const facts = [
+        host.cost === null ? "" : `cost ${host.cost.toFixed(2)}`,
+        load ? `load ${load.load1.toFixed(1)} on ${load.cpus} CPUs` : "",
+        load ? `${gb(load.memAvailableMb)} GB free` : "",
+        running === null ? "" : `${running} agent(s) running${limit === null ? "" : `, limit ${limit}`}`,
+      ].filter(Boolean);
+      const detail = host.reason ? `Cannot take it: ${host.reason}` : facts.join(" \u00b7 ");
+      return [{ serverId: host.serverId, name: hostTitle(host), picked, usable: host.reason === null, detail, cost: host.cost }];
+    })
+    .sort((a, b) =>
+      Number(b.picked) - Number(a.picked) || Number(b.usable) - Number(a.usable) || (a.cost ?? Infinity) - (b.cost ?? Infinity) || 0,
+    )
+    .map(({ cost: _cost, ...row }) => row);
+}
+
 export interface ListedAgent extends AgentRow {
   host: string;
   serverId: string;

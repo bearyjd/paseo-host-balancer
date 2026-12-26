@@ -3,28 +3,31 @@
 // caller. The caller starts it with Paseo's own create_agent. Tests: tests/pick-host.test.ts
 import { defineAgentTool, type PluginSettings } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import type {
-  BalancerSettings,
-  Choice,
-  Deps,
-  Exclusion,
-  GitSafety,
-  HostReading,
-  HostRef,
-  LeftBehind,
-  MappedPath,
-  PlaceDeps,
-  PrepareResult,
-  PushedRepo,
-  RecentPlacements,
-  RemoteTarget,
-  SpawnResult,
-  StepReport,
+import {
+  TASK_WEIGHT,
+  type BalancerSettings,
+  type Choice,
+  type Deps,
+  type Exclusion,
+  type GitSafety,
+  type HostReading,
+  type HostRef,
+  type LeftBehind,
+  type MappedPath,
+  type PaseoApi,
+  type PlaceDeps,
+  type PrepareResult,
+  type PushedRepo,
+  type RecentPlacements,
+  type RemoteTarget,
+  type SpawnResult,
+  type StepReport,
+  type TaskSize,
 } from "../shared/types.ts";
 import type { createSettingsSchema } from "../shared/settings.ts";
 import { errorText } from "../shared/redact.ts";
 import { checkGitSafety } from "./git-safety.ts";
-import { readLocalLoad, readRemoteLoad } from "./load.ts";
+import { countRunning, providerProblem, readLocalLoad, readRemoteLoad } from "./load.ts";
 import { bounded, prepareRemote, releaseRemote } from "./place.ts";
 import { canArchiveSafely, localExclusion, probeTargets, selectRemoteTargets } from "./project-map.ts";
 import { chooseHost } from "./score.ts";
@@ -33,6 +36,8 @@ export const TOOL_NAME = "pick_host";
 export const RELEASE_TOOL_NAME = "release_host";
 /** Listing hosts asks the daemon only, so it has a short limit of its own. */
 export const LIST_HOSTS_TIMEOUT_MS = 10_000;
+/** For what a host is asked besides its load. */
+const ASK_LIMIT_MS = 2000;
 
 export async function listHosts(clock: Deps["clock"], paseo: Deps["paseo"], signal: AbortSignal) {
   try {
@@ -78,6 +83,10 @@ const inputSchema = z.strictObject({
     .max(20)
     .default(() => [])
     .describe("Build tools the host must have, as named in the project map, for example node or docker."),
+  size: z
+    .enum(["small", "normal", "large"])
+    .default("normal")
+    .describe("How much CPU work the task is: small only reads or answers, large runs long builds or test suites."),
   dryRun: z.boolean().default(false).describe("Only say which host would be picked."),
   title: z.string().trim().min(1).max(60).optional().describe("Title for a workspace made on a remote host."),
 });
@@ -141,7 +150,18 @@ export async function decideHost(
   deps: PickDeps & Pick<Deps, "paseo">,
   // readAll also reads mapped hosts that may not take this repo now, to show their load. Their
   // readings never reach the choice.
-  query: { cwd: string; needs: readonly string[]; record: boolean; readAll?: boolean },
+  query: {
+    cwd: string;
+    needs: readonly string[];
+    record: boolean;
+    readAll?: boolean;
+    size?: TaskSize | undefined;
+    /** Only a host where this provider can be used. */
+    provider?: string | undefined;
+    /** serverId of the one host to use. */
+    pin?: string | undefined;
+    limit: "firm" | "soft";
+  },
   settings: BalancerSettings,
   signal: AbortSignal,
   steps: StepReport[] = [],
@@ -167,13 +187,25 @@ export async function decideHost(
 
   const probe = async (host: HostRef, path: MappedPath | null): Promise<HostReading> => {
     const options = { signal, deadlineMs };
-    const reading =
+    let running: number | null = null;
+    let noProvider: string | null = null;
+    // Neither is needed to choose, so a host that does not answer them in time is judged without.
+    const ask = async (api: PaseoApi) => {
+      const limitMs = Math.min(deadlineMs, ASK_LIMIT_MS);
+      const soon = <T>(work: () => Promise<T>) =>
+        bounded(deps.clock, Promise.resolve().then(work), limitMs, signal).catch(() => null);
+      [running, noProvider] = await Promise.all([
+        soon(() => countRunning(api)).then((count) => count?.running ?? null),
+        query.provider === undefined ? null : soon(() => providerProblem(api, query.provider!)),
+      ]);
+    };
+    const [reading] =
       path === null
-        ? await readLocalLoad(deps, options)
-        : await readRemoteLoad(deps, { serverId: host.serverId, path }, options);
+        ? await Promise.all([readLocalLoad(deps, options), ask(deps.paseo)])
+        : [await readRemoteLoad(deps, { serverId: host.serverId, path }, { ...options, also: ask })];
     const step = `load ${host.isLocal ? "local" : host.label}`;
     steps.push({ step, ok: reading.ok, ms: reading.ms, ...(reading.ok ? {} : { error: reading.reason }) });
-    return { host, reading };
+    return { host, reading, running, noProvider };
   };
   const others = query.readAll
     ? probeTargets({ projects, directory }).filter(
@@ -191,14 +223,23 @@ export async function decideHost(
 
   const skipped: Exclusion[] = barred ? [barred, ...excluded] : excluded;
   // No await from here to record().
+  const weight = TASK_WEIGHT[query.size ?? "normal"];
+  const window = tuning.recentWindowMs;
   const choice = chooseHost(
     readings,
-    (serverId) => deps.recent.count(serverId, tuning.recentWindowMs),
+    (serverId) => deps.recent.count(serverId, window),
     tuning,
     skipped,
+    {
+      // Earlier placements count by their own size. A task larger than normal also counts itself, so
+      // that it leans towards the host with more CPUs.
+      extra: (id) => deps.recent.weight(id, window) - deps.recent.count(id, window) + Math.max(0, weight - 1),
+      limit: query.limit,
+      pin: query.pin,
+    },
   );
   const chosen = choice.chosen?.host;
-  const release = chosen && query.record ? deps.recent.record(chosen.serverId) : () => {};
+  const release = chosen && query.record ? deps.recent.record(chosen.serverId, weight) : () => {};
   const target =
     chosen && !chosen.isLocal ? (targets.find((t) => t.host.serverId === chosen.serverId) ?? null) : null;
   return { choice, safety, target, release, readings: [...readings, ...unranked] };
@@ -321,7 +362,7 @@ export async function pickHost(
       return finish(false, `Nothing was started: the host balancer settings are invalid: ${settings.error}`);
     }
 
-    const query = { cwd: caller.cwd, needs: input.needs, record: !dryRun };
+    const query = { cwd: caller.cwd, needs: input.needs, record: !dryRun, size: input.size, limit: "soft" as const };
     const decision = await decideHost(deps, query, settings.values, signal, steps);
     release = decision.release;
     chosenAt = clock.now();

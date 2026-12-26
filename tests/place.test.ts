@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { archiveCreated, placeLocal, placeRemote, prepareRemote } from "../server/place.ts";
+import { archiveCreated, placeLocal, placeLocalWorktree, placeRemote, prepareRemote } from "../server/place.ts";
 import { normalizeRemoteUrl } from "../server/project-map.ts";
 import type {
   Clock,
@@ -1636,4 +1636,28 @@ test("a record stays when the workspaces cannot be listed after an archive", asy
   failed(await placeRemote(h.deps, input, signal()));
   assert.equal(h.records.size, 1);
   assert.match(lines.join("\n"), /could not finish cleaning up the start hb-.*connection lost/);
+});
+
+// ---------------------------------------------------------------------------------------------
+// A new worktree on this host
+
+const worktreeInput = {
+  ...{ serverId: "srv-local", cwd: "/home/me/repo", baseRef: "refs/heads/main", title: "Fix it" },
+  agent: { prompt: "do it", provider: "codex/some-model" },
+};
+
+test("a local worktree holds the agent, and both are archived when the start is cancelled", async () => {
+  const h = harness();
+  const placed = await placeLocalWorktree(h.deps, worktreeInput, new AbortController().signal);
+  assert.ok(placed.ok);
+  const [request] = h.creates.workspace;
+  assert.equal(placed.workspaceId, request.workspaceId);
+  assert.equal(request.source.refName, "refs/heads/main");
+  assert.equal(request.source.branchName, request.source.worktreeSlug);
+
+  const controller = new AbortController();
+  const cancelled = harness({ at: (p) => void (p === "agent" && controller.abort()) });
+  const result = failed(await placeLocalWorktree(cancelled.deps, worktreeInput, controller.signal));
+  assert.deepEqual(result.cleanup.archived.map((r) => r.kind), ["agent", "workspace"]);
+  assert.deepEqual(result.cleanup.failed, []);
 });
