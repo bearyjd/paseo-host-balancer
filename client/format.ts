@@ -103,7 +103,7 @@ export function activityLines(host: Pick<FleetHost, "agents" | "load" | "placedA
 export interface ListedAgent extends AgentRow {
   host: string;
   serverId: string;
-  /** The row is the last one known of a host that cannot be followed now. */
+  /** The row is the last one known of a host that is not followed now. */
   old: boolean;
 }
 
@@ -116,12 +116,13 @@ export function groupAgents(hosts: readonly AgentHost[]): { title: string; agent
       ...agent,
       host: host.isLocal ? `${host.name} (this host)` : host.name,
       serverId: host.serverId,
-      old: host.state === "lost",
+      old: host.state !== "live",
     })),
   );
   const urgency = (agent: ListedAgent) => (agent.needs ? NEED_ORDER.indexOf(agent.needs) : 0);
   all.sort((a, b) => urgency(a) - urgency(b) || (a.ageMs ?? Infinity) - (b.ageMs ?? Infinity) || 0);
-  const busy = (agent: ListedAgent) => agent.status !== "idle" || agent.waitingOn > 0;
+  const busy = (agent: ListedAgent) =>
+    agent.status === "running" || agent.status === "starting" || agent.waitingOn > 0;
   return [
     { title: "Needs you", agents: all.filter((agent) => agent.needs) },
     { title: "Running", agents: all.filter((agent) => !agent.needs && busy(agent)) },
@@ -132,7 +133,7 @@ export function groupAgents(hosts: readonly AgentHost[]): { title: string; agent
 /** What an agent is doing or wants, in a word or two. */
 export function agentState(agent: Pick<AgentRow, "needs" | "status" | "waitingOn">): string {
   if (agent.needs === "approval") return "Needs approval";
-  if (agent.needs === "error") return "Failed";
+  if (agent.needs === "error" || agent.status === "error") return "Failed";
   if (agent.waitingOn > 0 && agent.status === "idle") return `Waiting on ${agent.waitingOn}`;
   if (agent.needs === "finished") return "Finished";
   if (agent.status === "starting") return "Starting";

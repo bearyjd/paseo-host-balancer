@@ -48,21 +48,25 @@ const text = (value: unknown) => (typeof value === "string" ? value : "");
 const usableId = (value: unknown): value is string => typeof value === "string" && value !== "" && value.length <= MAX_ID;
 
 /**
- * One agent as another daemon describes it. That daemon's reply is not validated on the way here, and
- * one wrong type would refuse the whole answer. Null for an agent that is not open or has no usable id.
+ * One agent as another daemon describes it. Nothing about it is taken for granted, because one wrong
+ * type would refuse the whole answer. Null for an agent that is not open or has no usable id.
  */
 export function rowOf(agent: any, project: any): Row | null {
   if (!usableId(agent?.id) || agent.archivedAt || !OPEN.includes(agent.status)) return null;
   const approvals = Array.isArray(agent.pendingPermissions) ? agent.pendingPermissions.length : 0;
-  const waitingOn = Number.isSafeInteger(agent.waitingOn) && agent.waitingOn > 0 ? agent.waitingOn : 0;
+  // A daemon older than 0.21 counts the background work only.
+  const waits = agent.waitingOn ?? agent.backgroundWork?.runningCount ?? agent.backgroundWork?.count;
+  const waitingOn = Number.isSafeInteger(waits) && waits > 0 ? waits : 0;
   const reason = agent.requiresAttention === true ? agent.attentionReason : null;
   let needs: Row["needs"] = null;
   if (approvals > 0) needs = "approval";
-  else if (agent.status === "error" || reason === "error") needs = "error";
+  // The daemon takes the reason away once somebody has seen the failure. The status stays.
+  else if (reason === "error") needs = "error";
   // Its turn is over, but it goes on when what it waits for is done.
   else if (reason === "finished" && agent.status !== "running" && waitingOn === 0) needs = "finished";
   const changedAt = Date.parse(text(agent.updatedAt));
-  const cwd = text(agent.cwd).replace(/\/+$/, "");
+  // Cut first: the pattern gets slow on a very long run of slashes.
+  const cwd = text(agent.cwd).slice(0, 4096).replace(/\/+$/, "");
   return {
     id: agent.id,
     title: shown(text(agent.title)) || "Untitled agent",
@@ -83,7 +87,6 @@ export function createAgentTracker(options: { waitMs?: number } = {}) {
   let idle = new AbortController();
 
   function lose(deps: TrackerDeps, watch: Watch, why: string) {
-    if (watch.state === "live") watch.goodAt = deps.clock.now();
     watch.state = "lost";
     watch.error = shown(why);
     watch.failedAt = deps.clock.now();
@@ -146,6 +149,7 @@ export function createAgentTracker(options: { waitMs?: number } = {}) {
             }
             watch.more = pageInfo?.hasMore === true;
             watch.state = "live";
+            watch.goodAt = deps.clock.now();
             watch.error = null;
             resolve();
           },
@@ -173,12 +177,14 @@ export function createAgentTracker(options: { waitMs?: number } = {}) {
     }
   }
 
+  /** The agents stay: they are the last ones known if the host is gone when somebody asks again. */
   function releaseAll() {
     for (const watch of watches.values()) {
       watch.close?.();
       watch.close = null;
+      watch.failedAt = 0;
+      if (watch.state === "live") watch.state = "connecting";
     }
-    watches.clear();
   }
 
   /** Starts the wait for silence again. */
@@ -229,6 +235,7 @@ export function createAgentTracker(options: { waitMs?: number } = {}) {
           watch.failedAt = 0;
           continue;
         }
+        if (watch.state === "live") watch.goodAt = deps.clock.now();
         if (!watch.close && (fresh || deps.clock.now() - watch.failedAt >= RETRY_MS)) {
           if (watch.rows.size === 0) watch.state = "connecting";
           watch.first = follow(deps, serverId, isLocal, watch);

@@ -49,7 +49,7 @@ A host that cannot be read says why. When a read fails, the last reading stays w
 
 ### Agents on every host
 
-Under the hosts, the same screen lists the open agents of every connected host, grouped as **Needs you** (an approval, a failure, or a finished turn you have not seen), **Running** (also an agent that waits for its background work or for other agents) and **Idle**. Each row names the host, project, model and last change. Press one to open it on its own host.
+Under the hosts, the same screen lists the open agents of every connected host, grouped as **Needs you** (an approval, or a failure or finished turn you have not seen), **Running** (also an agent that waits for its background work or for other agents) and **Idle**. Each row names the host, project, model and last change. Press one to open it on its own host.
 
 - It needs no project map entry, only a connected host. It reads and changes nothing.
 - The plugin holds one subscription for each host while a screen is on show, and releases it a minute after the last question. The screen asks the plugin every 3 s.

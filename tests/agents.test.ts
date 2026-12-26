@@ -110,11 +110,11 @@ test("a lost host keeps its last agents with their age, and is followed again wh
   w.remotes.far!.status = "offline";
   w.clock.advance(5000);
   let far = (await w.read())[1]!;
-  assert.deepEqual([far.state, far.error, far.lostMs, ids([far], "far")], ["lost", "the host is offline", 0, ["a"]]);
+  assert.deepEqual([far.state, far.error, far.lostMs, ids([far], "far")], ["lost", "the host is offline", 5000, ["a"]]);
   assert.deepEqual([w.count.released, w.count.disposed], [1, 1]);
   w.clock.advance(20_000);
   far = (await w.read())[1]!;
-  assert.equal(far.lostMs, 20_000, "the age counts from the loss, not from the last question");
+  assert.equal(far.lostMs, 25_000, "the age counts from when the list was last known to be right");
 
   w.remotes.far!.status = "online";
   w.remotes.far!.entries = [entry("b")];
@@ -197,6 +197,22 @@ test("everything is released when nobody asks for a while, and not before", asyn
   assert.equal((await w.read())[1]!.state, "live", "asking again follows them again");
 });
 
+test("the last known agents and their true age outlast a silence in which the host was lost", async () => {
+  const w = world({ far: { status: "online", entries: [entry("a")] } });
+  await w.read();
+  w.remotes.far!.status = "offline";
+  w.clock.advance(IDLE_MS + 5000);
+  await settle();
+  const far = (await w.read())[1]!;
+  assert.deepEqual([far.state, far.lostMs, ids([far], "far")], ["lost", IDLE_MS + 5000, ["a"]]);
+});
+
+test("a very long path does not block the plugin", () => {
+  const started = performance.now();
+  rowOf(agent("a", { cwd: `${"/".repeat(200_000)}x` }), null);
+  assert.ok(performance.now() - started < 1000);
+});
+
 test("a host that is no longer registered is let go, and a stopping plugin lets go of all", async () => {
   const w = world({ far: { status: "online", entries: [] }, near: { status: "online", entries: [] } });
   await w.read();
@@ -218,10 +234,13 @@ test("closed and archived agents are asked to be left out", async () => {
 test("what an agent needs", () => {
   const needs = (more: object) => rowOf(agent("a", more), null)?.needs;
   assert.equal(needs({ status: "running", pendingPermissions: [{}] }), "approval");
-  assert.equal(needs({ status: "error" }), "error");
+  assert.equal(needs({ status: "error", requiresAttention: true, attentionReason: "error" }), "error");
+  assert.equal(needs({ status: "error", requiresAttention: false }), null, "somebody has seen it");
   assert.equal(needs({ requiresAttention: true, attentionReason: "finished" }), "finished");
   assert.equal(needs({ requiresAttention: true, attentionReason: "finished", status: "running" }), null);
   assert.equal(needs({ requiresAttention: true, attentionReason: "finished", waitingOn: 2 }), null, "it goes on by itself");
+  const older = rowOf(agent("a", { requiresAttention: true, attentionReason: "finished", backgroundWork: { count: 1 } }), null)!;
+  assert.deepEqual([older.needs, older.waitingOn], [null, 1], "a daemon without waitingOn");
   assert.equal(needs({ requiresAttention: true, attentionReason: "permission" }), null, "it was answered since");
   assert.equal(needs({ requiresAttention: false, attentionReason: "finished" }), null);
 });
@@ -252,13 +271,13 @@ const row = (id: string, more: object = {}) => ({
 
 test("agents are grouped by urgency across hosts, each once", () => {
   const groups = groupAgents([
-    host("one", [row("done", { needs: "finished", ageMs: 1 }), row("run", { status: "running" }), row("wait", { waitingOn: 5, ageMs: 2000 }), row("old", { ageMs: null })]),
+    host("one", [row("done", { needs: "finished", ageMs: 1 }), row("run", { status: "running" }), row("wait", { waitingOn: 5, ageMs: 2000 }), row("old", { ageMs: null }), row("seen", { status: "error", ageMs: 7 })]),
     host("two", [row("ask", { needs: "approval", status: "running", ageMs: 9000 }), row("new", { ageMs: 5 })], { state: "lost" }),
   ]);
   assert.deepEqual(groups.map((group) => [group.title, group.agents.map((agent) => agent.id)]), [
     ["Needs you", ["ask", "done"]],
     ["Running", ["run", "wait"]],
-    ["Idle", ["new", "old"]],
+    ["Idle", ["new", "seen", "old"]],
   ]);
   assert.equal(groups[0]!.agents[0]!.old, true);
   assert.equal(agentDetail(groups[0]!.agents[0]!, 1000), "two \u00b7 repo \u00b7 claude/opus \u00b7 10 s ago");
