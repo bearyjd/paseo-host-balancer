@@ -5,6 +5,7 @@
 import { errorText } from "../shared/redact.ts";
 import type { AgentHost, AgentRow, Agents } from "../shared/rpc.ts";
 import type { Deps, PaseoApi } from "../shared/types.ts";
+import { requestsOf } from "./direct.ts";
 import { remoteName, shown } from "./fleet.ts";
 import { LIST_HOSTS_TIMEOUT_MS } from "./pick-host.ts";
 import { bounded } from "./place.ts";
@@ -73,6 +74,7 @@ export function rowOf(agent: any, project: any): Row | null {
     status: agent.status === "initializing" ? "starting" : agent.status,
     needs,
     waitingOn,
+    requests: requestsOf(agent.pendingPermissions),
     model: shown([text(agent.provider), text(agent.model)].filter(Boolean).join("/")),
     project: shown(text(project?.projectName) || cwd.slice(cwd.lastIndexOf("/") + 1)),
     workspaceId: usableId(agent.workspaceId) ? agent.workspaceId : null,

@@ -222,6 +222,23 @@ export const fleetRpc = defineRpc({
 });
 export type Fleet = z.infer<typeof fleetRpc.output>;
 
+/** One approval an agent waits for. */
+export const agentRequestSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  /** Everything it asks for. */
+  text: z.string(),
+  /** False when the text was too long and is cut. */
+  whole: z.boolean(),
+  /** Whether allow or deny is enough. If not, it is answered in the agent itself. */
+  answerable: z.boolean(),
+  /** The answers the agent's provider offers. With none, plain allow and deny. */
+  actions: z.array(z.object({ id: z.string(), label: z.string(), allow: z.boolean() })),
+  /** Sent back with the answer, which then holds for exactly this request. */
+  digest: z.string(),
+});
+export type AgentRequest = z.infer<typeof agentRequestSchema>;
+
 export const agentRowSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -230,6 +247,7 @@ export const agentRowSchema = z.object({
   needs: z.enum(["approval", "error", "finished"]).nullable(),
   /** Background work and other agents it waits for. */
   waitingOn: z.number(),
+  requests: z.array(agentRequestSchema),
   /** provider/model, or the provider alone. */
   model: z.string(),
   project: z.string(),
@@ -265,3 +283,45 @@ export const agentsRpc = defineRpc({
   ]),
 });
 export type Agents = z.infer<typeof agentsRpc.output>;
+
+const directAction = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("send"), text: z.string().trim().min(1).max(20_000) }),
+  z.strictObject({ kind: z.literal("stop") }),
+  z.strictObject({
+    kind: z.literal("answer"),
+    requestId: z.string().min(1).max(500),
+    digest: z.string().length(64),
+    allow: z.boolean(),
+    actionId: z.string().min(1).max(500).optional(),
+  }),
+  /** running: the user was told that it runs. */
+  z.strictObject({ kind: z.literal("archive"), running: z.boolean() }),
+]);
+export type DirectAction = z.infer<typeof directAction>;
+
+/** Does one thing to one agent, on a press. */
+export const directRpc = defineRpc({
+  name: "direct",
+  input: z.strictObject({ serverId: id, agentId: id, action: directAction }),
+  output: z.object({ ok: z.boolean(), message: z.string() }),
+});
+export type DirectResult = z.infer<typeof directRpc.output>;
+
+const handoffSchema = z.object({
+  workspaceId: z.string(),
+  provider: z.string(),
+  modeId: z.string().nullable(),
+  /** A draft, for the user to edit. */
+  prompt: z.string(),
+});
+export type Handoff = z.infer<typeof handoffSchema>;
+
+/** What a new agent on another host needs to go on with the work of one on this host. */
+export const handoffRpc = defineRpc({
+  name: "handoff",
+  input: z.strictObject({ agentId: id }),
+  output: z.discriminatedUnion("ok", [
+    z.object({ ok: z.literal(true), handoff: handoffSchema }),
+    z.object({ ok: z.literal(false), error: z.string() }),
+  ]),
+});

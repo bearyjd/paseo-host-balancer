@@ -1,6 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { createAgentTracker } from "./server/agents.ts";
 import { createAutomatic } from "./server/automatic.ts";
+import { direct, draftHandoff } from "./server/direct.ts";
 import { createFleetMonitor } from "./server/fleet.ts";
 import { ensureProbeWorkspace, runRemoteCommand } from "./server/load.ts";
 import { createOverviewJobs, createStartJobs } from "./server/panel.ts";
@@ -11,7 +12,7 @@ import { createRecovery } from "./server/recover.ts";
 import { findRepos } from "./server/repos.ts";
 import { runCommand, systemClock } from "./server/system.ts";
 import { readTaskOptions } from "./server/task-options.ts";
-import { agentsRpc, findReposRpc, fleetRpc, overviewRpc, startRpc, startsRpc, startStatusRpc, taskOptionsRpc } from "./shared/rpc.ts";
+import { agentsRpc, directRpc, findReposRpc, fleetRpc, handoffRpc, overviewRpc, startRpc, startsRpc, startStatusRpc, taskOptionsRpc } from "./shared/rpc.ts";
 import { createSettingsDefinition } from "./shared/settings.ts";
 
 export default function contribute(server: PluginServerContext) {
@@ -66,6 +67,10 @@ export default function contribute(server: PluginServerContext) {
     void recovery.start(paseo);
     return tracker.read({ clock: systemClock, paseo });
   });
+  // Acts on one agent, on a press in the dashboard.
+  const stopping = new AbortController();
+  server.handle(directRpc, (input, { paseo }) => direct({ clock: systemClock, paseo, log }, input, stopping.signal));
+  server.handle(handoffRpc, ({ agentId }, { paseo }) => draftHandoff({ clock: systemClock, paseo, log }, agentId, stopping.signal));
   server.handle(startRpc, (input, { paseo }) => {
     void recovery.start(paseo);
     return jobs.start({ ...deps, paseo }, input);
@@ -80,6 +85,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(startStatusRpc, ({ requestId }) => jobs.status(requestId));
   return () => {
     recovery.stop();
+    stopping.abort(new Error("the plugin is stopping"));
     jobs.stop();
     overviews.stop();
     fleet.stop();

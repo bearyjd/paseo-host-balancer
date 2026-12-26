@@ -133,6 +133,7 @@ export function hostOrder(overview: Extract<Overview, { ok: true }>): RankedRow[
 export interface ListedAgent extends AgentRow {
   host: string;
   serverId: string;
+  isLocal: boolean;
   /** The row is the last one known of a host that is not followed now. */
   old: boolean;
 }
@@ -146,6 +147,7 @@ export function groupAgents(hosts: readonly AgentHost[]): { title: string; agent
       ...agent,
       host: host.isLocal ? `${host.name} (this host)` : host.name,
       serverId: host.serverId,
+      isLocal: host.isLocal,
       old: host.state !== "live",
     })),
   );
