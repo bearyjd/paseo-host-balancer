@@ -154,3 +154,47 @@ export const fleetRpc = defineRpc({
   ]),
 });
 export type Fleet = z.infer<typeof fleetRpc.output>;
+
+export const agentRowSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  status: z.enum(["starting", "running", "idle", "error"]),
+  /** What it wants from a person. Null when nothing. */
+  needs: z.enum(["approval", "error", "finished"]).nullable(),
+  /** Background work and other agents it waits for. */
+  waitingOn: z.number(),
+  /** provider/model, or the provider alone. */
+  model: z.string(),
+  project: z.string(),
+  workspaceId: z.string().nullable(),
+  /** Since its last change, by the clocks of both hosts. Null when the host gave no usable time. */
+  ageMs: z.number().nullable(),
+});
+export type AgentRow = z.infer<typeof agentRowSchema>;
+
+export const agentHostSchema = z.object({
+  serverId: z.string(),
+  name: z.string(),
+  isLocal: z.boolean(),
+  /** connecting: no list yet. lost: the agents are the last ones known, or none are. */
+  state: z.enum(["connecting", "live", "lost"]),
+  /** Why it is lost. */
+  error: z.string().nullable(),
+  /** How long ago a lost host's list was last known to be right. */
+  lostMs: z.number().nullable(),
+  /** There are more agents than are listed. */
+  more: z.boolean(),
+  agents: z.array(agentRowSchema),
+});
+export type AgentHost = z.infer<typeof agentHostSchema>;
+
+/** The open agents of every connected host, whether or not the project map names it. */
+export const agentsRpc = defineRpc({
+  name: "agents",
+  input: z.strictObject({}),
+  output: z.discriminatedUnion("ok", [
+    z.object({ ok: z.literal(true), hosts: z.array(agentHostSchema) }),
+    z.object({ ok: z.literal(false), error: z.string() }),
+  ]),
+});
+export type Agents = z.infer<typeof agentsRpc.output>;

@@ -1,20 +1,20 @@
-// The sidebar screen: every host side by side. It asks the plugin again while it is on show and
-// stops when it is not. It only reads.
+// The sidebar screen: every host side by side, and under them the agents of all of them. It asks the
+// plugin again while it is on show and stops when it is not. It only reads.
 import { useRpc, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { ScrollView, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { errorText } from "../shared/redact.ts";
 import { fleetRpc, type FleetHost } from "../shared/rpc.ts";
+import { AgentList } from "./AgentList.tsx";
 import { activityLines, ago, hostTitle, loadLines, readingAge } from "./format.ts";
+import { usePolling } from "./poll.ts";
 
 export const SCREEN_ID = "hosts";
 /** Between an answer and the next question. */
 export const POLL_MS = 10_000;
 /** The same, while a host is being read. */
 export const CHECKING_POLL_MS = 2000;
-/** How often a screen that is not on show looks whether it is again. It asks the plugin nothing. */
-export const HIDDEN_POLL_MS = 2000;
 /** How often the shown ages move on between answers. */
 export const TICK_MS = 5000;
 
@@ -28,55 +28,33 @@ export function HostsRow({ currentScreen, openScreen }: PluginSidebarItemProps) 
   );
 }
 
-export function HostsScreen({ theme, layout }: PluginScreenProps) {
+export function HostsScreen({ theme, layout, navigation }: PluginScreenProps) {
   const readFleet = useRpc(fleetRpc);
   const [seen, setSeen] = useState<{ hosts: FleetHost[]; at: number } | null>(null);
   const [trouble, setTrouble] = useState("");
   const [now, setNow] = useState(Date.now);
   const root = useRef<View>(null);
-  // The loop below starts once and asks through whatever the app last gave.
-  const read = useRef(readFleet);
-  read.current = readFleet;
 
+  usePolling(root, async (open) => {
+    let delay = POLL_MS;
+    try {
+      const fleet = await readFleet({});
+      if (!open()) return delay;
+      if (fleet.ok) {
+        setSeen({ hosts: fleet.hosts, at: Date.now() });
+        if (fleet.hosts.some((host) => host.checking)) delay = CHECKING_POLL_MS;
+        setTrouble("");
+      } else setTrouble(fleet.error);
+    } catch (error) {
+      if (!open()) return delay;
+      setTrouble(`Cannot ask the plugin: ${errorText(error)}`);
+    }
+    setNow(Date.now());
+    return delay;
+  });
   useEffect(() => {
-    let open = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // The next question is set only once this one is answered, so they never pile up.
-    const ask = async () => {
-      let delay = POLL_MS;
-      try {
-        const fleet = await read.current({});
-        if (!open) return;
-        if (fleet.ok) {
-          setSeen({ hosts: fleet.hosts, at: Date.now() });
-          if (fleet.hosts.some((host) => host.checking)) delay = CHECKING_POLL_MS;
-          setTrouble("");
-        } else setTrouble(fleet.error);
-      } catch (error) {
-        if (!open) return;
-        setTrouble(`Cannot ask the plugin: ${errorText(error)}`);
-      }
-      setNow(Date.now());
-      timer = setTimeout(askIfShown, delay);
-    };
-    // The app keeps a screen mounted after you go elsewhere and only hides it, so unmounting is not
-    // enough: a hidden view measures as nothing. The SDK gives a screen no focus signal.
-    const askIfShown = () => {
-      const view = root.current;
-      if (!view) return void ask();
-      view.measureInWindow((_x, _y, width, height) => {
-        if (!open) return;
-        if (width > 0 && height > 0) void ask();
-        else timer = setTimeout(askIfShown, HIDDEN_POLL_MS);
-      });
-    };
-    void ask();
     const tick = setInterval(() => setNow(Date.now()), TICK_MS);
-    return () => {
-      open = false;
-      clearTimeout(timer);
-      clearInterval(tick);
-    };
+    return () => clearInterval(tick);
   }, []);
 
   const { colors } = theme;
@@ -140,6 +118,7 @@ export function HostsScreen({ theme, layout }: PluginScreenProps) {
             counted since the plugin started.
           </Text>
         ) : null}
+        <AgentList root={root} theme={theme} navigation={navigation} />
       </ScrollView>
     </View>
   );

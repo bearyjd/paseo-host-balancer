@@ -26,7 +26,7 @@ const AGENT_PAGE = 200;
 const MAX_TEXT = 300;
 
 /** For any text another daemon had a say in: redacted, then cut. */
-function shown(text: string): string {
+export function shown(text: string): string {
   const clean = errorText(text);
   return clean.length > MAX_TEXT ? `${clean.slice(0, MAX_TEXT)}[cut]` : clean;
 }
@@ -67,6 +67,11 @@ interface Listed {
   unused: string | null;
 }
 
+/** Two hosts may share a label, and are told apart by another. */
+export function remoteName(host: { serverId: string; labels: string[] }, shared: (label: string) => boolean): string {
+  return host.labels.find((label) => !shared(label)) ?? host.labels[0] ?? host.serverId;
+}
+
 function listed(directory: HostDirectory, projects: Parameters<typeof probeTargets>[0]["projects"]) {
   const { remotes, unidentified, shared } = knownHosts(directory);
   const paths = new Map(probeTargets({ projects, directory }).map((target) => [target.host.serverId, target.path]));
@@ -89,8 +94,7 @@ function listed(directory: HostDirectory, projects: Parameters<typeof probeTarge
     }
     hosts.push({
       serverId: host.serverId,
-      // Two hosts may share a label, and are told apart by another.
-      name: host.labels.find((label) => !shared(label)) ?? host.labels[0] ?? host.serverId,
+      name: remoteName(host, shared),
       isLocal: false,
       path,
       unread,

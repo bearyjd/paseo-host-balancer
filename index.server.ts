@@ -1,4 +1,5 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { createAgentTracker } from "./server/agents.ts";
 import { createAutomatic } from "./server/automatic.ts";
 import { createFleetMonitor } from "./server/fleet.ts";
 import { ensureProbeWorkspace, runRemoteCommand } from "./server/load.ts";
@@ -9,7 +10,7 @@ import { createStartRecords, defaultRecordsDirectory } from "./server/records.ts
 import { createRecovery } from "./server/recover.ts";
 import { findRepos } from "./server/repos.ts";
 import { runCommand, systemClock } from "./server/system.ts";
-import { findReposRpc, fleetRpc, overviewRpc, startRpc, startStatusRpc } from "./shared/rpc.ts";
+import { agentsRpc, findReposRpc, fleetRpc, overviewRpc, startRpc, startStatusRpc } from "./shared/rpc.ts";
 import { createSettingsDefinition } from "./shared/settings.ts";
 
 export default function contribute(server: PluginServerContext) {
@@ -58,6 +59,12 @@ export default function contribute(server: PluginServerContext) {
     void recovery.start(paseo);
     return fleet.read({ ...deps, paseo });
   });
+  // The agents of every host. It follows them only while somebody asks.
+  const tracker = createAgentTracker();
+  server.handle(agentsRpc, (_, { paseo }) => {
+    void recovery.start(paseo);
+    return tracker.read({ clock: systemClock, paseo });
+  });
   server.handle(startRpc, (input, { paseo }) => {
     void recovery.start(paseo);
     return jobs.start({ ...deps, paseo }, input);
@@ -73,5 +80,6 @@ export default function contribute(server: PluginServerContext) {
     jobs.stop();
     overviews.stop();
     fleet.stop();
+    tracker.stop();
   };
 }
