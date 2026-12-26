@@ -47,6 +47,18 @@ The screen asks again 10 s after each answer (2 s while a host is still being re
 
 A host that cannot be read says why. When a read fails, the last reading stays with its age, and any reading older than 30 s is marked as old. Reading a remote host needs a path there, so a host without a project map entry is listed but not read, and neither is a daemon older than 0.22. A minimised window or a background tab keeps the screen on show, so it goes on asking. The screen names no repository, so it does not say whether a particular one may go to a host; the workspace panel does that.
 
+### New task
+
+**New task** on that screen starts an agent without opening a workspace. Choose a git project of this host, type the task, and choose a provider, model and mode. The form then lists the hosts in the order a start would take them, with the cost and the number of running agents, or the reason a host cannot take it. **Best host** takes the first; choose a host by name to have that one or none.
+
+- The agent always works in a new git worktree on a new `hb-...` branch, also on this host. Here the branch starts at the last commit of the branch the project has checked out. Uncommitted changes are not in it, and they keep the task off other hosts. Archive the workspace yourself when you are done.
+- On this host, making the worktree runs the `worktree.setup` of the repository's `paseo.json`, as for any worktree you make in the app. A remote host keeps the rules of [the `pick_host` tool](#the-pick_host-tool).
+- **Size** says how much CPU work to expect. A placement counts for `recentPlacementLoad` when normal, half of that when small and three times that when large, and a large task leans towards the host with more CPUs.
+- A host takes one running agent for each `cpusPerAgent` CPUs, and at least one. When every host is full nothing starts, and the form says so. A host you choose by name is used even when it is full or costs more, but never when it is short of memory or fails the check of your work. Starts sent at the same moment can go one over the limit, because an agent counts only once its host lists it.
+- A host where the provider is not set up or not available is passed over. One that does not answer that question within 2 s, or does not say how many agents it runs, is not held back for it.
+
+**Starts** under the form lists the starts of the last half hour with their outcome. The plugin keeps them in memory: they are still there after the app was reloaded, and gone after the plugin was. If the plugin stops in the middle of a start on this host, a worktree can be left behind, since only remote starts are [recorded](#leftovers).
+
 ### Agents on every host
 
 Under the hosts, the same screen lists the open agents of every connected host, grouped as **Needs you** (an approval, or a failure or finished turn you have not seen), **Running** (also an agent that waits for its background work or for other agents) and **Idle**. Each row names the host, project, model and last change. Press one to open it on its own host.
@@ -69,7 +81,7 @@ The load is read when the panel opens and when you press **Refresh**. A read tha
 
 If the request to start fails, the panel says to check the agents on every host for as long as it is not known whether the request arrived.
 
-The plugin keeps the outcome of the last 50 finished starts. For an older one, or one that was still running when the plugin reloaded, the panel says that the outcome is no longer known, and says it again when reopened until you press the button again. Restarting or reloading the app itself forgets a running start without saying so.
+The plugin keeps the outcome of the last 50 finished starts. For an older one, or one that was still running when the plugin reloaded, the panel says that the outcome is no longer known, and says it again when reopened until you press the button again. When the app itself was restarted or reloaded, the panel finds the running start of its workspace again. The number of running agents on a host holds here as in the [New task form](#new-task): a full host takes nothing.
 
 ## The `pick_host` tool
 
@@ -80,8 +92,11 @@ It does **not** start the agent. It returns `serverId` and `workspaceId`, and th
 | Input | Meaning |
 | --- | --- |
 | `needs` | Tools the host must have, as named in the project map. |
+| `size` | `small`, `normal` (default) or `large`: how much CPU work the task is. |
 | `dryRun` | Say which host would be picked. Creates no worktree. |
 | `title` | Title of the workspace made on a remote host. |
+
+A host that already runs one agent for each `cpusPerAgent` CPUs is passed over while another qualifying host has room. When all are full the limit gives way, so that unattended work does not stop.
 
 A remote host is only picked when the working tree has no changes and no untracked files and HEAD is pushed: it is the tip of its upstream branch on the remote, asked with `git ls-remote`, or an older commit of that branch. Your checkout's branches are not updated for this. If the branch has moved to a commit your checkout has not fetched, your last fetch says whether HEAD was on it. The check runs again right before the remote workspace is made. The remote host fetches every branch of `origin` in its mapped checkout, one fetch at a time and pruning deleted branches, and refuses the start if no branch of `origin` has the commit any more, for example after a force push. Then it makes a new worktree at that commit on a new `hb-...` branch, without the newer commits of your branch. A dry run does not ask the remote host, so it can name one that a real start then refuses. The tool never uses the existing checkout as the workspace.
 
@@ -157,6 +172,7 @@ Project keys are repository URLs in any form (HTTPS, SSH or scp-like). To git, `
 | `localPreference` | 0.25 | The local host wins unless a remote one is cheaper by more. See [docs/tuning.md](docs/tuning.md). |
 | `minAvailableMb` | 2048 | A host with less available memory is skipped. |
 | `probeDeadlineMs` | 5000 | A host with no reading in this time is skipped. |
+| `cpusPerAgent` | 4 | CPUs for each running agent: a host with 20 takes 5. 0 means no limit. New after 0.2.0, which refuses a settings file that names it: remove it before you go back. |
 
 The cost of a host is `load1 / cpus + memoryWeight x memory used share + swapWeight x swap used share`. The lowest wins.
 
