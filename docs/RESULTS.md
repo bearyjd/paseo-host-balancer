@@ -131,7 +131,7 @@ Checked on 2026-12-26 with the same two daemons, in the web app and over the plu
 | Two tasks added while both hosts were full | Both waited with the reason. When the agents finished, one started on each host by itself. |
 | The first daemon killed (`SIGKILL`) while a queued start was fetching on the second host, then started again | The task was shown as not known, and was not started again. No worktree was left. |
 
-Unit tests only: moving, pausing, removing a task while its host is being chosen, a failed start, and a file that cannot be read or written. Not checked: a second machine, the desktop and mobile apps, and a queue that waits for hours.
+Both were run again after the review fixes, and a request sent twice started one agent. Unit tests only: moving, pausing, removing a task while its host is being chosen, a failed start, and a file that cannot be read or written, and two runs of the plugin on one file. Not checked: a second machine, the desktop and mobile apps, and a queue that waits for hours.
 
 ## 0.2.0 checks
 

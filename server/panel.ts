@@ -51,13 +51,13 @@ async function directoryOf(deps: PanelDeps, { workspaceId, projectId }: Source, 
     return project.projectRootPath;
   }
   if (workspaceId === undefined) throw new Error("no workspace and no project was given");
-  const found = await deps.paseo.workspaces.ref(workspaceId).refresh();
+  const found = await bounded(deps.clock, deps.paseo.workspaces.ref(workspaceId).refresh(), LIST_HOSTS_TIMEOUT_MS, signal);
   if (!found?.workspaceDirectory) throw new Error("this host has no workspace with that id");
   return found.workspaceDirectory;
 }
 
-async function readSettings(deps: PanelDeps) {
-  const settings = await deps.settings.read();
+async function readSettings(deps: PanelDeps, signal: AbortSignal) {
+  const settings = await bounded(deps.clock, deps.settings.read(), LIST_HOSTS_TIMEOUT_MS, signal);
   if (settings.status !== "ready") throw new Error(`the host balancer settings are invalid: ${settings.error}`);
   return settings.values;
 }
@@ -87,7 +87,7 @@ export async function readOverview(
 
 async function overviewOf(deps: PanelDeps, about: OverviewInput, signal: AbortSignal): Promise<Overview> {
   try {
-    const settings = await readSettings(deps);
+    const settings = await readSettings(deps, signal);
     const cwd = await directoryOf(deps, about, signal);
     const provider = about.provider?.split("/")[0];
     const query = {
@@ -195,7 +195,7 @@ export async function startOnBestHost(
   let ended = () => {};
   try {
     signal.throwIfAborted();
-    const settings = await readSettings(deps);
+    const settings = await readSettings(deps, signal);
     const cwd = await directoryOf(deps, input, signal);
     const { size, pin } = input;
     const provider = input.provider.split("/")[0];

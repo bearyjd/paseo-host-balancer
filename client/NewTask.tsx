@@ -132,7 +132,7 @@ export function NewTask({ theme, onStarted }: Props) {
       }
     } catch (error) {
       setTrouble(
-        `The request failed: ${errorText(error)}\nIt may still have arrived: look for it under Queue, under Starts and in the list of agents before pressing again. A second press does not start the same task twice, unless the plugin was restarted meanwhile.`,
+        `The request failed: ${errorText(error)}\nIt may still have arrived: look for it under Queue, under Starts and in the list of agents before pressing again. A second press of the same button does not start the same task twice. After a restart of the plugin that holds for the queue only.`,
       );
     }
     pressed.current = false;

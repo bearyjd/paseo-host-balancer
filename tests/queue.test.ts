@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -156,7 +157,7 @@ test("tasks move up and down, and a queue that cannot be read is set aside and p
   writeFileSync(h.file, "{ half");
   const list = h.queue.list();
   assert.ok(list.ok && list.paused && list.items.length === 0);
-  assert.equal(readFileSync(`${h.file}.corrupt`, "utf8"), "{ half");
+  assert.equal(readFileSync(`${h.file}.corrupt-1000`, "utf8"), "{ half");
   assert.equal(existsSync(h.file), true);
 });
 
@@ -189,4 +190,93 @@ test("the list shows each task's state, and an unknown one says to look before s
   assert.equal(rpc.queueEditRpc.input.safeParse(sent[0]).success, true);
   assert.match(view.text(), /Queue \(1\), paused/);
   view.close();
+});
+
+test("a request sent again after its task started, or was removed, adds nothing", async () => {
+  const h = setup(starts);
+  h.queue.arm(paseo);
+  h.queue.add("task-1", task());
+  await settle();
+  assert.equal(h.queue.add("task-1", task()).ok, true);
+  const next = setup(starts, h.file);
+  next.queue.arm(paseo);
+  next.queue.add("task-1", task());
+  await settle();
+  assert.deepEqual([h.tried, next.tried], [["task-1"], []]);
+});
+
+test("whatever goes wrong before anything is made keeps the task waiting", async () => {
+  for (const fails of [async () => result("failed", "settings invalid"), async () => { throw new Error("no answer"); }]) {
+    const h = setup(fails);
+    h.queue.arm(paseo);
+    h.queue.add("task-1", task());
+    await settle();
+    assert.deepEqual([h.items(), h.told, h.sleeps.at(-1)!.ms], [["task-1 waiting"], [], LOOK_AGAIN_MS]);
+  }
+});
+
+test("a start whose end cannot be saved is not known, not forever starting", { skip: process.getuid?.() === 0 }, async () => {
+  let directory = "";
+  const h = setup(async (_, go) => {
+    go();
+    chmodSync(directory, 0o500);
+    return result("started");
+  });
+  directory = join(h.file, "..");
+  h.queue.arm(paseo);
+  h.queue.add("task-1", task());
+  await settle();
+  chmodSync(directory, 0o700);
+  assert.deepEqual(h.items(), ["task-1 unknown"]);
+  assert.equal(h.queue.edit({ kind: "remove", id: "task-1" }).ok, true);
+});
+
+test("a queue that cannot be read for a moment is looked at again", { skip: process.getuid?.() === 0 }, async () => {
+  const h = setup(async () => (chmodSync(h.file, 0o000), result("no-host")));
+  h.queue.arm(paseo);
+  h.queue.add("task-1", task());
+  h.queue.add("task-2", task({ projectId: "p2" }));
+  await settle();
+  assert.equal(h.sleeps.at(-1)!.ms, LOOK_AGAIN_MS);
+  chmodSync(h.file, 0o600);
+  h.sleeps.at(-1)!.wake();
+  await settle();
+  assert.ok(h.tried.length > 1);
+});
+
+test("a lock left by a killed run does not hold the queue for long", () => {
+  const h = setup(starts);
+  h.queue.add("task-1", task());
+  writeFileSync(`${h.file}.lock`, "");
+  assert.match(JSON.stringify(h.queue.add("task-2", task())), /another run/);
+  utimesSync(`${h.file}.lock`, 1, 1);
+  assert.equal(h.queue.add("task-2", task()).ok, true);
+  assert.equal(existsSync(`${h.file}.lock`), false);
+});
+
+test("two runs of the plugin side by side start each task once", { timeout: 60_000 }, async () => {
+  const h = setup(starts);
+  const ids = Array.from({ length: 40 }, (_, i) => `task-${i}`);
+  for (const id of ids) h.queue.add(id, task({ projectId: id }));
+  const script = `
+    import { createQueue } from ${JSON.stringify(new URL("../server/queue.ts", import.meta.url).href)};
+    import { systemClock } from ${JSON.stringify(new URL("../server/system.ts", import.meta.url).href)};
+    const queue = createQueue({ file: ${JSON.stringify(h.file)}, clock: systemClock, start: async (_, input, signal, go) => {
+      await new Promise((resolve) => setTimeout(resolve, Math.random() * 3));
+      if (!go()) return { ok: false, state: "no-host", message: "", agent: null };
+      console.log(input.requestId);
+      return { ok: true, state: "started", message: "", agent: null };
+    } });
+    queue.arm({});
+    setTimeout(() => process.exit(0), 6000);`;
+  const run = () =>
+    new Promise<string>((resolve) => {
+      const child = spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "ignore"] });
+      let out = "";
+      child.stdout.on("data", (data) => (out += data));
+      child.on("close", () => resolve(out));
+    });
+  const started = (await Promise.all([run(), run()])).join("\n").split("\n").filter(Boolean);
+  assert.deepEqual(started.sort(), [...ids].sort());
+  assert.deepEqual(h.items(), []);
 });

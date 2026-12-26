@@ -63,12 +63,12 @@ A host that cannot be read says why. When a read fails, the last reading stays w
 
 **Add to queue** in the New task form saves the task, and the plugin starts it by itself once a host can take it. The rules are the same as for **Start**, and the host and the commit are chosen at that moment, not when the task was added.
 
-- The queue is looked at when it changes and every 30 s while something waits. Each waiting task shows why no host can take it. One that has to wait does not hold up the next.
+- The queue is looked at when it changes and every 30 s while something waits. Each waiting task shows why it was not started yet, also when something passing went wrong before anything was made. One that has to wait does not hold up the next.
 - You can move tasks up and down, remove them, or pause all of it. A task is only started if it is still there and not paused once its host is chosen.
 - It is kept in `<paseo home>/plugin-data/host-balancer/queue.json`, readable by its owner only, with the text of the tasks. It holds 100 tasks at most.
 - **After a restart** of the daemon or the plugin it goes on once an agent of this host takes a turn or somebody opens the Hosts screen. Paseo gives a plugin no access before that.
-- **Not known** means that the start was cut off, or that something it made could not be archived, so an agent may be at work on it. It is never started again by itself. Look at the agents of every host, then choose **Queue again** or **Remove**. The same holds for **Not started**, where the start failed and nothing is left.
-- A queue file that cannot be read is renamed to `.corrupt`, and the new one starts paused.
+- **Not known** means that the start was cut off, or that something it made could not be archived, so an agent may be at work on it. It is never started again by itself. Look at the agents of every host, then choose **Queue again** or **Remove**. The same holds for **Not started**: the start failed and left no agent, but a worktree or a branch may be left.
+- A queue file that cannot be read is copied to `queue.json.corrupt-<time>`, and the new one starts paused.
 
 ### Agents on every host
 
