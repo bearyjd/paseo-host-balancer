@@ -10,6 +10,7 @@ import type {
   GitSafety,
   PushedRepo,
 } from "../shared/types.ts";
+import { errorText } from "../shared/redact.ts";
 import { whatRuns } from "./paseo-config.ts";
 import { normalizeRemoteUrl } from "./project-map.ts";
 
@@ -76,6 +77,20 @@ export async function checkedOutBranch(deps: Pick<Deps, "run">, cwd: string, sig
   const { ref, branch } = await currentBranch(git);
   if (branch === null) throw new Error("the project's checkout is on no branch");
   return ref;
+}
+
+/**
+ * What keeps a new worktree of the project in cwd from being made here (`local`), and from standing for
+ * it on another host (`remote`): there the agent works at the top of the mapped checkout.
+ */
+export async function projectProblems(deps: Pick<Deps, "run">, cwd: string, signal: AbortSignal) {
+  const { git } = gitIn(deps, cwd, signal);
+  const [local, prefix] = await Promise.all([
+    checkedOutBranch(deps, cwd, signal).then(() => null, errorText),
+    git(["rev-parse", "--show-prefix"]),
+  ]);
+  const top = prefix?.exitCode === 0 && prefix.stdout.trim() === "";
+  return { local, remote: top ? null : "the project is a directory inside its repository, which a start there would not work in" };
 }
 
 /** The upstream of a branch, and the repository it is in. */

@@ -53,3 +53,14 @@ test("placements are weighed by their task, and counted as one each", () => {
   release();
   assert.deepEqual([recent.count("a", 1000), recent.weight("a", 1000), recent.weight("b", 1000)], [1, 3, 0]);
 });
+
+test("a start counts while it is under way, and for a list asked for before it ended", () => {
+  const { recent, advance } = setup();
+  const ended = recent.begin("a");
+  assert.deepEqual([recent.starting("a", 1_000_000), recent.starting("b", 0)], [1, 0]);
+  advance(500);
+  ended();
+  advance(500);
+  ended();
+  assert.deepEqual([recent.starting("a", 1_000_400), recent.starting("a", 1_000_501)], [1, 0]);
+});

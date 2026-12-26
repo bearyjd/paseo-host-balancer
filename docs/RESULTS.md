@@ -35,7 +35,6 @@ Open:
 
 | Severity | Finding |
 | --- | --- |
-| Low | Starts sent at the same moment can go one over the agent limit of a host. |
 | Low | Archiving runs the `worktree.teardown` of the file then in the worktree, which the agent may have changed. |
 | Low | The mapped checkout can change between its check and the create. |
 | Low | A dry run does not look at the remote checkout. |

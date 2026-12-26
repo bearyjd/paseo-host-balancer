@@ -418,8 +418,8 @@ export async function countRunning(api: PaseoApi): Promise<{ running: number; mo
 
 /** Why provider cannot be used on the host `api` talks to. Null when it can, or when the host does not say. */
 export async function providerProblem(api: PaseoApi, provider: string): Promise<string | null> {
-  const { providers } = await api.providers.listAvailable();
-  if (!Array.isArray(providers)) return null;
+  const { providers, error } = await api.providers.listAvailable();
+  if (error || !Array.isArray(providers)) return null;
   const found = providers.find((one) => one?.provider === provider);
   if (!found) return `the provider "${provider}" is not set up there`;
   return found.available === false ? `the provider "${provider}" is not available there` : null;

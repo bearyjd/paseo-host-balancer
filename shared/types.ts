@@ -270,6 +270,13 @@ export interface RecentPlacements {
   ages(serverId: string): number[];
   /** Records one placement now. The returned function takes it back, once, if nothing started. */
   record(serverId: string, weight?: number): () => void;
+  /** Marks a start on this host as under way. The returned function says that it ended. */
+  begin(serverId: string): () => void;
+  /**
+   * Starts under way there, and those that ended at `since` or later: a list of agents asked for at
+   * `since` may lack their agents.
+   */
+  starting(serverId: string, since: number): number;
 }
 
 // ---------------------------------------------------------------------------------------------

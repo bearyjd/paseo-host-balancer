@@ -13,7 +13,19 @@ export function createRecentPlacements(clock: Clock): RecentPlacements {
     const now = clock.now();
     return [...placements].filter((one) => one.serverId === serverId && now - one.at < windowMs);
   };
+  const starts = new Set<{ serverId: string; ended: number | null }>();
   return {
+    begin(serverId) {
+      const start = { serverId, ended: null as number | null };
+      starts.add(start);
+      return () => void (start.ended ??= clock.now());
+    },
+    starting(serverId, since) {
+      const now = clock.now();
+      // No list of agents is waited for as long as this.
+      for (const one of starts) if (one.ended !== null && now - one.ended > MAX_RECENT_WINDOW_MS) starts.delete(one);
+      return [...starts].filter((one) => one.serverId === serverId && (one.ended === null || one.ended >= since)).length;
+    },
     // Counting removes nothing: a later call may ask with a longer window.
     count: (serverId, windowMs) => within(serverId, windowMs).length,
     weight: (serverId, windowMs) => within(serverId, windowMs).reduce((sum, one) => sum + one.weight, 0),

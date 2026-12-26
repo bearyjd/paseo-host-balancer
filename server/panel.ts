@@ -92,7 +92,7 @@ async function overviewOf(deps: PanelDeps, about: OverviewInput, signal: AbortSi
     const provider = about.provider?.split("/")[0];
     const query = {
       ...{ cwd, needs: [], record: false, readAll: true, provider },
-      ...{ size: about.size, pin: about.pin, limit: "firm" as const },
+      ...{ size: about.size, pin: about.pin, limit: "firm" as const, project: about.projectId !== undefined },
     };
     const { choice, readings } = await decideHost(deps, query, settings, signal);
     const { tuning } = settings;
@@ -102,6 +102,7 @@ async function overviewOf(deps: PanelDeps, about: OverviewInput, signal: AbortSi
       // Not being the host asked for says nothing about the host.
       if (serverId && code !== "not-pinned") reasons.set(serverId, [reasons.get(serverId), message].filter(Boolean).join("; "));
     }
+    const ranked = new Map(choice.ranked.map(({ host, cost }) => [host.serverId, cost]));
     const hosts: HostRow[] = readings.map(({ host, reading, running }) => {
       const load = reading.ok ? reading.load : null;
       const recent = deps.recent.count(host.serverId, tuning.recentWindowMs);
@@ -115,7 +116,8 @@ async function overviewOf(deps: PanelDeps, about: OverviewInput, signal: AbortSi
         name: host.label || host.serverId,
         isLocal: host.isLocal,
         load,
-        cost: load ? costOf(load, deps.recent.weight(host.serverId, tuning.recentWindowMs), tuning) : null,
+        // For a host in the ranking, the cost it was ranked by: a large task counts there too.
+        cost: ranked.get(host.serverId) ?? (load ? costOf(load, deps.recent.weight(host.serverId, tuning.recentWindowMs), tuning) : null),
         recent,
         reason,
         running: running ?? null,
@@ -184,15 +186,16 @@ export interface StartInput extends Source, Wishes {
 export async function startOnBestHost(deps: PanelDeps, input: StartInput, signal: AbortSignal): Promise<StartResult> {
   const refused = (message: string): StartResult => ({ ok: false, message, agent: null });
   let release = () => {};
+  let ended = () => {};
   try {
     signal.throwIfAborted();
     const settings = await readSettings(deps);
     const cwd = await directoryOf(deps, input, signal);
     const { size, pin } = input;
     const provider = input.provider.split("/")[0];
-    const query = { cwd, needs: [], record: true, size, pin, provider, limit: "firm" as const };
+    const query = { cwd, needs: [], record: true, size, pin, provider, limit: "firm" as const, project: input.projectId !== undefined };
     const decision = await decideHost(deps, query, settings, signal);
-    release = decision.release;
+    ({ release, ended } = decision);
     const { choice, safety, target } = decision;
     if (!choice.chosen) return refused(choice.reason);
 
@@ -246,12 +249,15 @@ export async function startOnBestHost(deps: PanelDeps, input: StartInput, signal
   } catch (error) {
     release();
     return refused(`Nothing was started: ${signal.aborted ? "the start was cancelled or took too long" : errorText(error)}.`);
+  } finally {
+    ended();
   }
 }
 
 /**
  * Runs each start outside the request that asked for it, because a plugin request times out long
- * before a remote placement can. A request id that is already known starts nothing again.
+ * before a remote placement can. A request id that runs or has started an agent starts nothing again; one
+ * whose start failed may be sent again.
  */
 export function createStartJobs(options: { deadlineMs?: number } = {}) {
   const { deadlineMs = START_DEADLINE_MS } = options;
@@ -269,6 +275,7 @@ export function createStartJobs(options: { deadlineMs?: number } = {}) {
   return {
     start(deps: PanelDeps, input: StartInput): { requestId: string } {
       const { requestId } = input;
+      if (jobs.get(requestId)?.result?.ok === false) jobs.delete(requestId);
       if (!jobs.has(requestId)) {
         const job = { input, at: deps.clock.now(), result: null as StartResult | null };
         jobs.set(requestId, job);

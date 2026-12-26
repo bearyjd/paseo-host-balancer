@@ -26,7 +26,7 @@ import {
 } from "../shared/types.ts";
 import type { createSettingsSchema } from "../shared/settings.ts";
 import { errorText } from "../shared/redact.ts";
-import { checkGitSafety } from "./git-safety.ts";
+import { checkGitSafety, projectProblems } from "./git-safety.ts";
 import { countRunning, providerProblem, readLocalLoad, readRemoteLoad } from "./load.ts";
 import { bounded, prepareRemote, releaseRemote } from "./place.ts";
 import { canArchiveSafely, localExclusion, probeTargets, selectRemoteTargets } from "./project-map.ts";
@@ -124,6 +124,8 @@ export interface Decision {
   target: RemoteTarget | null;
   /** Takes the recorded placement back, when nothing was started. */
   release: () => void;
+  /** Says that the recorded start ended, well or not. */
+  ended: () => void;
   /** Every host that was read, including the ones `readAll` added. */
   readings: HostReading[];
 }
@@ -161,6 +163,10 @@ export async function decideHost(
     /** serverId of the one host to use. */
     pin?: string | undefined;
     limit: "firm" | "soft";
+    /** cwd is a project, whose work gets a new worktree also on this host. */
+    project?: boolean;
+    /** The call comes from an agent on this host, which does not count towards its limit. */
+    fromAgent?: boolean;
   },
   settings: BalancerSettings,
   signal: AbortSignal,
@@ -169,16 +175,30 @@ export async function decideHost(
   const { projects, tuning } = settings;
   const deadlineMs = tuning.probeDeadlineMs;
   signal.throwIfAborted();
-  const [directory, safety] = await Promise.all([
+  const [directory, safety, problems] = await Promise.all([
     timed(deps, steps, "hosts", () => listHosts(deps.clock, deps.paseo, signal)),
     timed(deps, steps, "git", () => checkGitSafety(deps, query.cwd, signal)),
+    query.project ? projectProblems(deps, query.cwd, signal) : { local: null, remote: null },
   ]);
   signal.throwIfAborted();
 
   const needs = query.needs;
-  const { targets, excluded } = selectRemoteTargets({ projects, directory, needs, safety });
+  const { targets: allowed, excluded: refused } = selectRemoteTargets({ projects, directory, needs, safety });
+  const unfit = problems.remote === null ? [] : allowed;
+  const targets = problems.remote === null ? allowed : [];
+  const excluded: Exclusion[] = [
+    ...refused,
+    ...unfit.map(({ host }) => {
+      const { serverId } = host;
+      return { host: host.label || serverId, serverId, code: "git-unsafe" as const, message: problems.remote! };
+    }),
+  ];
   const repoKey = safety.ok ? safety.repo.repoKey : safety.repoKey;
-  const barred = localExclusion({ projects, directory, needs, repoKey });
+  const { self } = directory;
+  const barred: Exclusion | null =
+    problems.local === null
+      ? localExclusion({ projects, directory, needs, repoKey })
+      : { host: self.label || self.serverId, serverId: self.serverId, code: "git-unsafe", message: problems.local };
   const local: HostRef = {
     serverId: directory.self.serverId,
     label: directory.self.label,
@@ -194,9 +214,10 @@ export async function decideHost(
       const limitMs = Math.min(deadlineMs, ASK_LIMIT_MS);
       const soon = <T>(work: () => Promise<T>) =>
         bounded(deps.clock, Promise.resolve().then(work), limitMs, signal).catch(() => null);
-      [running, noProvider] = await Promise.all([
-        soon(() => countRunning(api)).then((count) => count?.running ?? null),
-        query.provider === undefined ? null : soon(() => providerProblem(api, query.provider!)),
+      // Each is kept as it arrives: the probe's deadline may cut off the other.
+      await Promise.all([
+        soon(() => countRunning(api)).then((count) => void (running = count?.running ?? null)),
+        query.provider === undefined ? null : soon(() => providerProblem(api, query.provider!)).then((why) => void (noProvider = why)),
       ]);
     };
     const [reading] =
@@ -207,22 +228,34 @@ export async function decideHost(
     steps.push({ step, ok: reading.ok, ms: reading.ms, ...(reading.ok ? {} : { error: reading.reason }) });
     return { host, reading, running, noProvider };
   };
+  /** A start only needs the host it was told to use. */
+  const wanted = (serverId: string) => query.readAll || query.pin === undefined || serverId === query.pin;
+  const askedAt = deps.clock.now();
   const others = query.readAll
     ? probeTargets({ projects, directory }).filter(
         (other) => !targets.some((target) => target.host.serverId === other.host.serverId),
       )
     : [];
-  const [readings, unranked] = await Promise.all([
+  const [read, unranked] = await Promise.all([
     Promise.all([
-      ...(barred ? [] : [probe(local, null)]),
-      ...targets.map((target) => probe(target.host, target.path)),
+      ...(barred || !wanted(local.serverId) ? [] : [probe(local, null)]),
+      ...targets.filter((target) => wanted(target.host.serverId)).map((target) => probe(target.host, target.path)),
     ]),
-    Promise.all(others.map((other) => probe(other.host, other.path))),
+    Promise.all([
+      ...(barred && query.readAll ? [probe(local, null)] : []),
+      ...others.map((other) => probe(other.host, other.path)),
+    ]),
   ]);
   signal.throwIfAborted();
 
   const skipped: Exclusion[] = barred ? [barred, ...excluded] : excluded;
-  // No await from here to record().
+  // No await from here to record() and begin().
+  const counted = (one: HostReading): HostReading => {
+    const starting = deps.recent.starting(one.host.serverId, askedAt);
+    const listed = one.running == null ? null : Math.max(0, one.running - (query.fromAgent && one.host.isLocal ? 1 : 0));
+    return { ...one, running: listed === null && starting === 0 ? null : (listed ?? 0) + starting };
+  };
+  const readings = read.map(counted);
   const weight = TASK_WEIGHT[query.size ?? "normal"];
   const window = tuning.recentWindowMs;
   const choice = chooseHost(
@@ -240,9 +273,10 @@ export async function decideHost(
   );
   const chosen = choice.chosen?.host;
   const release = chosen && query.record ? deps.recent.record(chosen.serverId, weight) : () => {};
+  const ended = chosen && query.record && query.limit === "firm" ? deps.recent.begin(chosen.serverId) : () => {};
   const target =
     chosen && !chosen.isLocal ? (targets.find((t) => t.host.serverId === chosen.serverId) ?? null) : null;
-  return { choice, safety, target, release, readings: [...readings, ...unranked] };
+  return { choice, safety, target, release, ended, readings: [...readings, ...unranked.map(counted)] };
 }
 
 /**
@@ -362,7 +396,7 @@ export async function pickHost(
       return finish(false, `Nothing was started: the host balancer settings are invalid: ${settings.error}`);
     }
 
-    const query = { cwd: caller.cwd, needs: input.needs, record: !dryRun, size: input.size, limit: "soft" as const };
+    const query = { cwd: caller.cwd, needs: input.needs, record: !dryRun, size: input.size, limit: "soft" as const, fromAgent: true };
     const decision = await decideHost(deps, query, settings.values, signal, steps);
     release = decision.release;
     chosenAt = clock.now();

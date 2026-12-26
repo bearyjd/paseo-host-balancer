@@ -123,7 +123,7 @@ export function NewTask({ theme, onStarted }: Props) {
       onStarted();
     } catch (error) {
       setTrouble(
-        `The start request failed: ${errorText(error)}\nIt may still have arrived: the list of starts below shows it then. Pressing Start again does not start the same task twice.`,
+        `The start request failed: ${errorText(error)}\nIt may still have arrived: look for it under Starts and in the list of agents before pressing Start again. A second press does not start the same task twice, unless the plugin was restarted meanwhile.`,
       );
     }
     pressed.current = false;

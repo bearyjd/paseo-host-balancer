@@ -84,9 +84,7 @@ export function chooseHost(
   const skip = (host: HostRef, code: Exclusion["code"], message: string) =>
     skipped.push({ host: hostName(host), serverId: host.serverId, code, message });
   for (const { host, reading, running, noProvider } of readings) {
-    if (pin !== undefined && host.serverId !== pin) {
-      skip(host, "not-pinned", "another host was asked for");
-    } else if (!reading.ok) {
+    if (!reading.ok) {
       skip(host, "no-reading", `no load reading: ${reading.reason}`);
     } else if (reading.load.memAvailableMb < tuning.minAvailableMb) {
       skip(host, "low-memory", `${reading.load.memAvailableMb} MB available, under the ${tuning.minAvailableMb} MB limit`);
@@ -97,13 +95,16 @@ export function chooseHost(
       const recent = recentCount(host.serverId);
       const scored = { host, load, recent, cost: costOf(load, recent + extra(host.serverId), tuning) };
       const most = agentLimit(load.cpus, tuning);
-      if (limit && pin === undefined && most !== null && running != null && running >= most) {
+      const pinned = host.serverId === pin;
+      if (limit && !pinned && most !== null && running != null && running >= most) {
         full.push({ scored, message: `${running} agent(s) running, and the limit for ${load.cpus} CPUs is ${most}` });
+      } else if (pin !== undefined && !pinned) {
+        skip(host, "not-pinned", "another host was asked for");
       } else open.push(scored);
     }
   }
   // With every qualifying host full, a soft limit gives way.
-  const passed = limit === "soft" && open.length === 0;
+  const passed = limit === "soft" && pin === undefined && open.length === 0;
   if (!passed) for (const { scored, message } of full) skip(scored.host, "agent-limit", message);
   const ranked = passed ? full.map(({ scored }) => scored) : open;
   ranked.sort(cheapestFirst);

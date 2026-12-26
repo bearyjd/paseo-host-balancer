@@ -37,6 +37,8 @@ interface Options {
   running?: { local?: number; remote?: number };
   /** The remote host has only this provider. */
   remoteProvider?: string;
+  /** The project is this directory of its repository. */
+  prefix?: string;
   /** The project's checkout is on no branch. */
   detached?: boolean;
 }
@@ -155,6 +157,7 @@ function harness(options: Options = {}) {
       looks += 1;
       return ok("true\n");
     }
+    if (command === "rev-parse --show-prefix") return ok(`${options.prefix ?? ""}\n`);
     if (command.startsWith("status")) {
       return ok((looks > 1 ? options.laterStatus : undefined) ?? options.status ?? "");
     }
@@ -564,4 +567,61 @@ test("the starts are listed newest first, with their outcome once they have one"
   assert.deepEqual([second!.requestId, second!.workspaceId, second!.result], ["request-0002", "wks_panel", null]);
   assert.deepEqual([first!.projectId, first!.title.length, first!.result!.ok], ["prj_repo", 60, true]);
   await settled(jobs, "request-0002");
+});
+
+test("a project below the top of its repository stays on this host, and the overview says why", async () => {
+  const h = harness({ ...busy, prefix: "packages/api/" });
+  const overview = await readOverview(h.deps, { projectId: "prj_repo" }, signal());
+  assert.ok(overview.ok);
+  assert.equal(overview.pickedId, "srv-local");
+  assert.match(overview.hosts.find((host) => host.name === "tower")!.reason!, /directory inside its repository/);
+  assert.equal((await startOnBestHost(h.deps, task(), signal())).agent?.isLocal, true);
+});
+
+test("the overview does not promise a start from a checkout on no branch", async () => {
+  const overview = await readOverview(harness({ detached: true }).deps, { projectId: "prj_repo" }, signal());
+  assert.ok(overview.ok);
+  assert.equal(overview.pickedId, null);
+  assert.match(overview.hosts.find((host) => host.isLocal)!.reason!, /on no branch/);
+});
+
+test("choosing one host still shows why another cannot take the task, and a start asks only the chosen one", async () => {
+  const h = harness({ running: { remote: 2 } });
+  const overview = await readOverview(h.deps, { projectId: "prj_repo", pin: "srv-local" }, signal());
+  assert.ok(overview.ok);
+  assert.match(overview.hosts.find((host) => host.name === "tower")!.reason!, /limit for 8 CPUs is 2/);
+  const { opened } = h.clients;
+  assert.equal((await startOnBestHost(h.deps, task({ pin: "srv-local" }), signal())).ok, true);
+  assert.equal(h.clients.opened, opened);
+});
+
+test("starts sent together stay within the limit", async () => {
+  const h = harness({ remotes: [] });
+  const results = await Promise.all([1, 2, 3, 4, 5].map(() => startOnBestHost(h.deps, task(), signal())));
+  assert.equal(results.filter((result) => result.ok).length, 2, "8 CPUs take two agents");
+  assert.equal(h.agents.length, 2);
+});
+
+test("a start that failed may be sent again under its id", async () => {
+  const options: Options = { running: { local: 2 }, remotes: [] };
+  const h = harness(options);
+  const jobs = createStartJobs();
+  jobs.start(h.deps, task());
+  const first = await settled(jobs, "request-0001");
+  assert.equal(first.state === "done" && first.result.ok, false);
+  Object.assign(h.deps.paseo, { agents: running(0) });
+  jobs.start(h.deps, task());
+  const second = await settled(jobs, "request-0001");
+  assert.equal(second.state === "done" && second.result.ok, true);
+  assert.equal(h.agents.length, 1);
+});
+
+test("a large task's own load is in the cost shown", async () => {
+  const about = { projectId: "prj_repo" };
+  const cost = async (size: "normal" | "large") => {
+    const overview = await readOverview(harness().deps, { ...about, size }, signal());
+    assert.ok(overview.ok);
+    return overview.hosts.find((host) => host.name === "tower")!.cost!;
+  };
+  assert.equal((await cost("large")) - (await cost("normal")), (2 * 2) / 8);
 });

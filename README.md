@@ -49,12 +49,12 @@ A host that cannot be read says why. When a read fails, the last reading stays w
 
 ### New task
 
-**New task** on that screen starts an agent without opening a workspace. Choose a git project of this host, type the task, and choose a provider, model and mode. The form then lists the hosts in the order a start would take them, with the cost and the number of running agents, or the reason a host cannot take it. **Best host** takes the first; choose a host by name to have that one or none.
+**New task** on that screen starts an agent without opening a workspace. Choose a git project of this host, type the task, and choose a provider, model and mode. The form then lists the hosts in the order a start would take them, with the cost and the number of running agents, or the reason a host cannot take it. A project that is a directory inside its repository only runs on this host, and one whose checkout is on no branch cannot be started here. **Best host** takes the first; choose a host by name to have that one or none.
 
 - The agent always works in a new git worktree on a new `hb-...` branch, also on this host. Here the branch starts at the last commit of the branch the project has checked out. Uncommitted changes are not in it, and they keep the task off other hosts. Archive the workspace yourself when you are done.
 - On this host, making the worktree runs the `worktree.setup` of the repository's `paseo.json`, as for any worktree you make in the app. A remote host keeps the rules of [the `pick_host` tool](#the-pick_host-tool).
 - **Size** says how much CPU work to expect. A placement counts for `recentPlacementLoad` when normal, half of that when small and three times that when large, and a large task leans towards the host with more CPUs.
-- A host takes one running agent for each `cpusPerAgent` CPUs, and at least one. When every host is full nothing starts, and the form says so. A host you choose by name is used even when it is full or costs more, but never when it is short of memory or fails the check of your work. Starts sent at the same moment can go one over the limit, because an agent counts only once its host lists it.
+- A host takes one running agent for each `cpusPerAgent` CPUs, and at least one. When every host is full nothing starts, and the form says so. A host you choose by name is used even when it is full or costs more, but never when it is short of memory or fails the check of your work. Starts from the dashboard and the panel count from the moment their host is chosen, so a few at once stay within the limit too.
 - A host where the provider is not set up or not available is passed over. One that does not answer that question within 2 s, or does not say how many agents it runs, is not held back for it.
 
 **Starts** under the form lists the starts of the last half hour with their outcome. The plugin keeps them in memory: they are still there after the app was reloaded, and gone after the plugin was. If the plugin stops in the middle of a start on this host, a worktree can be left behind, since only remote starts are [recorded](#leftovers).
@@ -96,7 +96,7 @@ It does **not** start the agent. It returns `serverId` and `workspaceId`, and th
 | `dryRun` | Say which host would be picked. Creates no worktree. |
 | `title` | Title of the workspace made on a remote host. |
 
-A host that already runs one agent for each `cpusPerAgent` CPUs is passed over while another qualifying host has room. When all are full the limit gives way, so that unattended work does not stop.
+A host that already runs one agent for each `cpusPerAgent` CPUs (the calling agent aside) is passed over while another qualifying host has room. When all are full the limit gives way, so that unattended work does not stop.
 
 A remote host is only picked when the working tree has no changes and no untracked files and HEAD is pushed: it is the tip of its upstream branch on the remote, asked with `git ls-remote`, or an older commit of that branch. Your checkout's branches are not updated for this. If the branch has moved to a commit your checkout has not fetched, your last fetch says whether HEAD was on it. The check runs again right before the remote workspace is made. The remote host fetches every branch of `origin` in its mapped checkout, one fetch at a time and pruning deleted branches, and refuses the start if no branch of `origin` has the commit any more, for example after a force push. Then it makes a new worktree at that commit on a new `hb-...` branch, without the newer commits of your branch. A dry run does not ask the remote host, so it can name one that a real start then refuses. The tool never uses the existing checkout as the workspace.
 
