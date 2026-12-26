@@ -248,6 +248,8 @@ export const agentRowSchema = z.object({
   /** Background work and other agents it waits for. */
   waitingOn: z.number(),
   requests: z.array(agentRequestSchema),
+  /** Approvals it waits for besides these. */
+  moreRequests: z.number(),
   /** provider/model, or the provider alone. */
   model: z.string(),
   project: z.string(),

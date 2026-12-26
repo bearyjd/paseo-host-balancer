@@ -88,6 +88,7 @@ export function MoveAgent({ theme, agentId, running, onStarted }: Props) {
             accessibilityLabel="Task for the new agent"
             defaultValue={handoff.prompt}
             multiline
+            maxLength={20_000}
             onChangeText={setPrompt}
             style={{ ...box, ...text, minHeight: 140 }}
             testID="hb-move-prompt"

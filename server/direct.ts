@@ -16,17 +16,21 @@ const READ_MS = 5000;
 const ACT_MS = 12_000;
 /** A request longer than this is not shown whole, so it can only be answered on its own host. */
 export const MAX_REQUEST = 20_000;
-const MAX_REQUESTS = 10;
+export const MAX_REQUESTS = 10;
+const CONFIRM_MS = 300;
 /** Kinds that a plain yes or no answers. A question needs its answers. */
 const ANSWERABLE = ["tool", "plan"];
 
 const string = (value: unknown) => (typeof value === "string" ? value : "");
-const filled = (value: unknown): value is object => typeof value === "object" && value !== null && Object.keys(value).length > 0;
+const filled = (value: unknown): value is object =>
+  typeof value === "object" && value !== null && Object.values(value).some((one) => one !== null && one !== undefined && one !== "");
+/** How a daemon marks what it left out of a long request. */
+const CUT = /\.\.\.\s*\[(?:truncated|\d+ more)/i;
 
-/** Characters that would hide or reorder what is shown, written out. */
+/** Characters that show as nothing, as a blank or in another order, written out. */
 export const visible = (text: string) =>
   text.replace(
-    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]|[\u{e0000}-\u{e007f}]/gu,
+    /(?![\t\n ])[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Zs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/gu,
     (one) => `\\u{${one.codePointAt(0)!.toString(16)}}`,
   );
 
@@ -39,42 +43,52 @@ const fields = (value: object) =>
     })
     .join("\n");
 
+/** What Paseo says of a tool call besides the tool's own input. */
+function detailOf(detail: unknown, input: unknown): object {
+  if (!filled(detail)) return {};
+  const said = filled(input) ? Object.values(input).map(field) : [];
+  return Object.fromEntries(Object.entries(detail).filter(([key, value]) => key !== "type" && value != null && !said.includes(field(value))));
+}
+
 /**
  * The approvals an agent waits for, as another daemon describes them. The text is everything the
  * agent asks for, unredacted, because the user decides on it. The digest ties an answer to it.
  */
 export function requestsOf(pending: unknown): AgentRequest[] {
   if (!Array.isArray(pending)) return [];
-  return pending.flatMap((one): AgentRequest[] => {
+  return pending.slice(0, MAX_REQUESTS).flatMap((one): AgentRequest[] => {
     if (typeof one?.id !== "string" || one.id === "" || one.id.length > 500) return [];
-    const { input, detail, kind } = one;
-    const parts = [
-      string(one.title),
-      string(one.description),
-      // The tool's own input is what runs. The detail is Paseo's reading of it.
-      filled(input) ? fields(input) : filled(detail) ? fields(detail) : "",
-      filled(one.mcp) ? `MCP ${fields(one.mcp)}` : "",
-    ];
-    const text = visible(parts.filter(Boolean).join("\n"));
-    const given = Array.isArray(one.actions) ? one.actions : [];
-    const actions = given.flatMap((action: any) =>
-      typeof action?.id === "string" && typeof action.label === "string" && (action.behavior === "allow" || action.behavior === "deny")
-        ? [{ id: action.id as string, label: visible(action.label).slice(0, 80), allow: action.behavior === "allow" }]
-        : [],
-    );
-    const whole = text.length <= MAX_REQUEST;
-    return [
-      {
-        id: one.id,
-        name: visible(string(one.name)).slice(0, 200) || "A request",
-        text: whole ? text : text.slice(0, MAX_REQUEST),
-        whole,
-        answerable: whole && ANSWERABLE.includes(kind) && text !== "",
-        actions,
-        digest: createHash("sha256").update(JSON.stringify([one.name, kind, text, actions])).digest("hex"),
-      },
-    ];
-  }).slice(0, MAX_REQUESTS);
+    try {
+      return [requestOf(one)];
+    } catch {
+      // Nested too deeply to be written out, for one.
+      return [{ id: one.id, name: "A request", text: "", whole: false, answerable: false, actions: [], digest: "" }];
+    }
+  });
+}
+
+function requestOf(one: any): AgentRequest {
+  const { input, detail, kind } = one;
+  // The tool's own input is what runs. Some providers describe the change in the detail only.
+  const asks = [filled(input) ? fields(input) : "", fields(detailOf(detail, input))].filter(Boolean);
+  const parts = [string(one.title), string(one.description), ...asks, filled(one.mcp) ? `MCP ${fields(one.mcp)}` : ""];
+  const text = visible(parts.filter(Boolean).join("\n"));
+  const given = Array.isArray(one.actions) ? one.actions : [];
+  const actions = given.flatMap((action: any) =>
+    typeof action?.id === "string" && typeof action.label === "string" && (action.behavior === "allow" || action.behavior === "deny")
+      ? [{ id: action.id as string, label: visible(action.label).slice(0, 80), allow: action.behavior === "allow" }]
+      : [],
+  );
+  const whole = text.length <= MAX_REQUEST && !CUT.test(text);
+  return {
+    id: one.id,
+    name: visible(string(one.name)).slice(0, 200) || "A request",
+    text: text.slice(0, MAX_REQUEST),
+    whole,
+    answerable: whole && ANSWERABLE.includes(kind) && asks.length > 0,
+    actions,
+    digest: createHash("sha256").update(JSON.stringify([one.id, one.name, kind, text, actions])).digest("hex"),
+  };
 }
 
 /** Runs `work` with the API of the host, and disposes what it opened. */
@@ -121,7 +135,9 @@ export async function direct(
       };
       switch (action.kind) {
         case "send":
-          // A running turn takes the message in, and is not cut off for it.
+          // The daemon denies what is pending when a message comes, and says nothing of it.
+          if (agent.pendingPermissions?.length) return refused("The agent waits for an approval, which a message would deny. Answer it first.");
+          // A running turn takes the message in, if its provider can do that.
           await act(() => ref.send(action.text, { activeTurnBehavior: "steer" }));
           return { ok: true, message: "Sent." };
         case "stop": {
@@ -145,6 +161,14 @@ export async function direct(
               response: action.allow ? { behavior: "allow", ...selected } : { behavior: "deny", ...selected },
             }),
           );
+          // The SDK only sends the answer. It arrived once the agent no longer waits for it.
+          const until = deps.clock.now() + ACT_MS - READ_MS;
+          for (;;) {
+            const now = (await bounded(deps.clock, ref.refresh(), READ_MS, signal))?.agent;
+            if (!now?.pendingPermissions?.some((one) => one.id === request.id)) break;
+            if (deps.clock.now() >= until) throw new Error("the agent still waits for this approval");
+            await deps.clock.sleep(CONFIRM_MS, signal);
+          }
           return { ok: true, message: action.allow ? "Allowed." : "Denied." };
         }
         case "archive": {

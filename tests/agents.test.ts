@@ -255,7 +255,7 @@ test("nonsense from a daemon spoils at most its own row", () => {
     { projectName: null },
   )!;
   assert.deepEqual(odd, {
-    id: "a", title: "Untitled agent", status: "starting", needs: null, waitingOn: 0, requests: [], model: "",
+    id: "a", title: "Untitled agent", status: "starting", needs: null, waitingOn: 0, requests: [], moreRequests: 0, model: "",
     project: "repo", workspaceId: null, changedAt: null,
   });
   const secret = rowOf(agent("a", { title: `use token=abc123 ${"x".repeat(400)}` }), null)!;
@@ -267,7 +267,7 @@ const actions = { "./AgentActions.tsx": { AgentActions: "AgentActions" } };
 const host = (name: string, agents: object[], more: object = {}): AgentHost =>
   ({ serverId: name, name, isLocal: false, state: "live", error: null, lostMs: null, more: false, agents, ...more }) as AgentHost;
 const row = (id: string, more: object = {}) => ({
-  id, title: id, status: "idle", needs: null, waitingOn: 0, requests: [], model: "claude/opus", project: "repo", workspaceId: "w", ageMs: 1000, ...more,
+  id, title: id, status: "idle", needs: null, waitingOn: 0, requests: [], moreRequests: 0, model: "claude/opus", project: "repo", workspaceId: "w", ageMs: 1000, ...more,
 });
 
 test("agents are grouped by urgency across hosts, each once", () => {

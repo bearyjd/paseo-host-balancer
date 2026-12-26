@@ -1,6 +1,6 @@
 // The open agents of every connected host, in one list. A press opens the agent, or what can be done to it.
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
-import { useState, type RefObject } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { Pressable, Text, View } from "react-native";
 import { errorText } from "../shared/redact.ts";
 import { agentsRpc, type AgentHost } from "../shared/rpc.ts";
@@ -12,6 +12,8 @@ import { usePolling } from "./poll.ts";
 export const AGENTS_POLL_MS = 3000;
 /** Rows shown of one group until the rest are asked for. */
 export const GROUP_ROWS = 15;
+
+const keyOf = (agent: ListedAgent) => `${agent.serverId}/${agent.id}`;
 
 interface Props extends Pick<PluginScreenProps, "theme" | "navigation"> {
   /** The screen's own view, measured to tell whether it is on show. */
@@ -43,6 +45,10 @@ export function AgentList({ root, theme, navigation }: Props) {
     return AGENTS_POLL_MS;
   });
 
+  /** The rows that need the user, in their order, and when it last changed. */
+  const places = useRef("");
+  const moved = useRef(0);
+
   const { colors } = theme;
   const text = { color: colors.foreground, fontSize: theme.fontSize?.base ?? 14 };
   const muted = { ...text, color: colors.foregroundMuted };
@@ -59,9 +65,8 @@ export function AgentList({ root, theme, navigation }: Props) {
 
   const row = (agent: ListedAgent) => {
     const tone = agent.needs === "error" ? colors.statusDanger : agent.needs ? colors.statusWarning : colors.foregroundMuted;
-    const key = `${agent.serverId}/${agent.id}`;
-    // A lost host cannot be told anything.
-    const acting = !agent.old && (opened[key] ?? agent.requests.length > 0);
+    const key = keyOf(agent);
+    const acting = opened[key] ?? (!agent.old && agent.requests.length > 0);
     return (
       <View
         key={key}
@@ -93,7 +98,7 @@ export function AgentList({ root, theme, navigation }: Props) {
           </Pressable>
           <View style={{ alignItems: "flex-end", gap: 2 }}>
             <Text style={{ ...text, color: tone }}>{agentState(agent)}</Text>
-            {agent.old ? null : (
+            {agent.old && !acting ? null : (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={`${acting ? "Hide" : "Show"} actions for ${agent.title}`}
@@ -105,12 +110,18 @@ export function AgentList({ root, theme, navigation }: Props) {
             )}
           </View>
         </View>
-        {acting ? <AgentActions theme={theme} agent={agent} onUsed={() => setActing(key, true)} /> : null}
+        {acting ? <AgentActions theme={theme} agent={agent} onUsed={() => setActing(key, true)} moved={moved} /> : null}
       </View>
     );
   };
 
   const groups = groupAgents(seen?.hosts ?? []).filter((group) => group.agents.length > 0);
+  // Approvals are in the first group. What happens under them moves none.
+  const order = (groups.find((group) => group.title === "Needs you")?.agents ?? []).map(keyOf).join();
+  if (places.current !== order) {
+    places.current = order;
+    moved.current = Date.now();
+  }
   const troubles = (seen?.hosts ?? []).flatMap((host) => agentTrouble(host, since) ?? []);
   return (
     <View style={{ gap: 12 }} testID="hb-agents">
@@ -129,7 +140,8 @@ export function AgentList({ root, theme, navigation }: Props) {
       {seen && groups.length === 0 && troubles.length === 0 ? <Text style={muted}>No open agents on any host.</Text> : null}
       {/* One flat list: a row that changes group stays the same row, with what was typed in it. */}
       {groups.flatMap(({ title, agents }) => {
-        const shown = full.includes(title) ? agents : agents.slice(0, GROUP_ROWS);
+        // A row in use stays, however far down it moves.
+        const shown = agents.filter((agent, i) => i < GROUP_ROWS || full.includes(title) || opened[keyOf(agent)]);
         return [
           <Text key={title} style={{ ...text, fontWeight: "600" }}>
             {`${title} (${agents.length})`}

@@ -71,8 +71,8 @@ Under the hosts, the same screen lists the open agents of every connected host, 
 
 **Actions** on a row acts on that agent, on whichever host it is. An agent that waits for an approval has them open.
 
-- **Approvals** show everything the agent asks for, unredacted, with the characters that could hide or reorder text written out. The answer goes only to the exact request that was shown: if it was settled or changed meanwhile, nothing is sent. Questions, and requests over 20,000 characters, are answered in the agent itself.
-- **Send** adds a message to the running turn, or starts a new one.
+- **Approvals** show everything the agent asks for, unredacted, with the characters that could hide or reorder text written out. The answer goes only to the exact request that was shown: if it was settled or changed meanwhile, nothing is sent. Questions, and requests that cannot be shown whole (over 20,000 characters, or cut by the host), are answered in the agent itself. A press within 0.8 s after the list changed is not taken, so that it cannot land on another request.
+- **Send** adds a message to the running turn, or starts a new one. A provider that cannot take a message during a turn has that turn replaced. While an approval waits, Send is off, because Paseo denies the approval when a message comes.
 - **Stop** ends the running turn by reopening the agent's session, because Paseo gives plugins no way to cancel. The conversation is kept.
 - **Archive** asks once more. The workspace stays.
 - **Move to another host** starts a new agent there, for an agent of this host. A live conversation cannot be moved: the new agent gets a draft of its task made from the first and last messages, which you edit first. It works in a new worktree at your last pushed commit, so uncommitted or unpushed work prevents it. The old agent stays as it is.

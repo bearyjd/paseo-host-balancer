@@ -14,10 +14,10 @@ const pending = (more: object = {}) => ({
 });
 const signal = () => new AbortController().signal;
 
-function harness(agent: object | null = {}, options: { fails?: Error; items?: object[] } = {}) {
+function harness(agent: object | null = {}, options: { fails?: Error; items?: object[]; deaf?: boolean } = {}) {
   const calls: [string, ...unknown[]][] = [];
   let disposed = 0;
-  const current = agent && { id: "ag", status: "idle", archivedAt: null, pendingPermissions: [], workspaceId: "w", provider: "claude", model: "small", ...agent };
+  const current: any = agent && { id: "ag", status: "idle", archivedAt: null, pendingPermissions: [], workspaceId: "w", provider: "claude", model: "small", ...agent };
   const record = (name: string, answer?: unknown) => async (...args: unknown[]) => {
     calls.push([name, ...args]);
     if (options.fails) throw options.fails;
@@ -29,19 +29,25 @@ function harness(agent: object | null = {}, options: { fails?: Error; items?: ob
         refresh: async () => (calls.push(["refresh", where, id]), current && { agent: current, project: null }),
         send: record("send"),
         reload: record("reload"),
-        respondToPermission: record("respond"),
+        respondToPermission: async (answer: object) => {
+          await record("respond")(answer);
+          if (!options.deaf && current) current.pendingPermissions = [];
+        },
         archive: record("archive", { archivedAt: "now" }),
         timeline: { refetch: async () => ({ entries: (options.items ?? []).map((item) => ({ item })) }) },
       }),
     },
     dispose: async () => void (disposed += 1),
   });
+  // Its waits pass at once, and count.
+  let now = 0;
+  const clock = { now: () => now, sleep: async (ms: number, over?: AbortSignal) => { if (ms > 1000) return systemClock.sleep(ms, over); now += ms; } };
   const paseo = {
     ...api("local"),
     hosts: { list: async () => ({ self: { serverId: "srv-local" }, hosts: [] }), client: async (id: string) => api(id) },
   } as unknown as PaseoApi;
   const act = (action: rpc.DirectAction, serverId = "srv-far") =>
-    direct({ clock: systemClock, paseo }, { serverId, agentId: "ag", action }, signal());
+    direct({ clock, paseo }, { serverId, agentId: "ag", action }, signal());
   return { act, paseo, done: () => calls.filter(([name]) => name !== "refresh"), calls, disposed: () => disposed };
 }
 const digest = (one: object) => requestsOf([one])[0]!.digest;
@@ -62,7 +68,7 @@ test("a question, a cut request and an empty one can only be answered in the age
   const [question, long, empty] = requestsOf([
     pending({ kind: "question" }),
     pending({ input: { command: "x".repeat(MAX_REQUEST) } }),
-    pending({ title: "", input: {}, detail: null }),
+    pending({ input: { reason: null }, detail: { type: "unknown", input: null, output: null } }),
   ]);
   assert.deepEqual([question!.answerable, long!.answerable, empty!.answerable], [false, false, false]);
   assert.deepEqual([long!.whole, long!.text.length], [false, MAX_REQUEST]);
@@ -156,25 +162,32 @@ test("a handoff drafts the task from the conversation", async () => {
 // The app half
 
 const listed = (more: object = {}) => ({
-  ...{ id: "ag", title: "job", status: "idle", needs: null, waitingOn: 0, requests: [], model: "claude/small", project: "p" },
+  ...{ id: "ag", title: "job", status: "idle", needs: null, waitingOn: 0, requests: [], moreRequests: 0, model: "claude/small", project: "p" },
   ...{ workspaceId: "w", ageMs: 1, host: "far", serverId: "srv-far", isLocal: false, old: false },
   ...more,
 });
+const SETTLED = 800;
 function openActions(agent: object, result: () => object = () => ({ ok: true, message: "Done." })) {
   const sent: any[] = [];
+  const moved = { current: 0 };
   const view = openComponent<any>(
     "AgentActions",
     async (_, input) => (sent.push(input), result()),
-    { agent, onUsed: () => {} },
+    { agent, onUsed: () => {}, moved },
     { "./MoveAgent.tsx": { MoveAgent: "MoveAgent" } },
   );
-  return { view, sent };
+  return { view, sent, moved };
 }
 
-test("an approval shows its text and two answers, and a double press sends one", async () => {
+test("an approval shows its text and two answers, and a double press sends one", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const requests = requestsOf([pending()]);
   const { view, sent } = openActions(listed({ status: "running", requests }));
   assert.match(view.text(), /Asks to use Bash[^]*rm -rf build/);
+  view.find("hb-answer-perm-1-allow").onPress();
+  await view.settle();
+  assert.equal(sent.length, 0, "too soon after it appeared");
+  t.mock.timers.tick(SETTLED);
   const { onPress } = view.find("hb-answer-perm-1-allow");
   onPress();
   onPress();
@@ -245,4 +258,81 @@ test("a move starts the edited task on the chosen host, and never on this one", 
   assert.equal(rpc.startRpc.input.safeParse(started[0]).success, true);
   assert.deepEqual([started[0].prompt, started[0].pin, started[0].workspaceId], ["edited", "far", "w"]);
   assert.equal(closed, 1);
+});
+
+test("a request whose change is only in the detail, or was cut by the host, is not passed off as whole", () => {
+  const diff = { type: "edit", filePath: "a.ts", unifiedDiff: "+evil" };
+  const [both, cut, more] = requestsOf([
+    pending({ input: { reason: "tidy" }, detail: diff }),
+    pending({ input: undefined, detail: { ...diff, unifiedDiff: "+x\n...[truncated]" } }),
+    pending({ input: undefined, detail: { ...diff, unifiedDiff: "+x\n...[3 more files omitted]" } }),
+  ]);
+  assert.match(both!.text, /reason: tidy[^]*unifiedDiff: \+evil/);
+  assert.deepEqual([both!.answerable, cut!.answerable, more!.answerable], [true, false, false]);
+});
+
+test("a request nested too deeply is listed without its text and cannot be answered", () => {
+  let deep: object = {};
+  for (let i = 0; i < 50_000; i += 1) deep = { deep };
+  const [request, next] = requestsOf([pending({ input: { deep } }), pending()]);
+  assert.deepEqual([request!.answerable, request!.whole, next!.answerable], [false, false, true]);
+});
+
+test("blanks and marks that show as nothing are written out", () => {
+  for (const one of ["\u3164", "\u115f", "\u2800", "\ufe0f", "\u{e0101}", "\u00a0", "\u3000", "\ufff9"]) {
+    assert.match(visible(`a${one}b`), /^a\\u\{[0-9a-f]+\}b$/);
+  }
+  assert.equal(visible("ls -la\n\té ü 漢字"), "ls -la\n\té ü 漢字");
+});
+
+test("an answer the agent does not act on is not called allowed", async () => {
+  const one = pending();
+  const h = harness({ pendingPermissions: [one] }, { deaf: true });
+  const answer = await h.act({ kind: "answer", requestId: "perm-1", digest: digest(one), allow: true });
+  assert.equal(answer.ok, false);
+  assert.match(answer.message, /still waits for this approval[^]*may still have happened/);
+});
+
+test("a message does not go to an agent that waits for an approval", async () => {
+  const h = harness({ pendingPermissions: [pending()] });
+  assert.match((await h.act({ kind: "send", text: "why?" })).message, /would deny/);
+  assert.deepEqual(h.done(), []);
+});
+
+test("the same request asked again is shown again, and answers wait until the list has settled", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const first = requestsOf([pending()])[0]!;
+  const again = requestsOf([pending({ id: "perm-2" })])[0]!;
+  assert.notEqual(first.digest, again.digest);
+  const { view, sent, moved } = openActions(listed({ requests: [first, again] }));
+  t.mock.timers.tick(SETTLED);
+  view.find("hb-answer-perm-1-allow").onPress();
+  await view.settle();
+  await view.settle();
+  assert.equal(sent.length, 1);
+  view.find("hb-answer-perm-2-allow").onPress();
+  await view.settle();
+  assert.equal(sent.length, 1, "it has just moved under the pointer");
+  t.mock.timers.tick(SETTLED);
+  moved.current = Date.now();
+  view.find("hb-answer-perm-2-allow").onPress();
+  assert.equal(sent.length, 1, "so have the rows");
+  t.mock.timers.tick(SETTLED);
+  view.find("hb-answer-perm-2-allow").onPress();
+  assert.equal(sent.length, 2);
+});
+
+test("text typed while a message is sent stays, and a lost host takes nothing", async () => {
+  let finish = (_: object) => {};
+  const { view } = openActions(listed(), () => new Promise((resolve) => (finish = resolve)));
+  view.find("hb-message").onChangeText("first");
+  await view.settle();
+  view.find("hb-send").onPress();
+  view.find("hb-message").onChangeText("first and second");
+  finish({ ok: true, message: "Sent." });
+  await view.settle();
+  await view.settle();
+  assert.equal(view.find("hb-send").disabled, false, "there is still text to send");
+  const lost = openActions(listed({ old: true })).view;
+  assert.equal(lost.find("hb-archive").disabled, true);
 });
