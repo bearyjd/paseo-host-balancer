@@ -5,7 +5,7 @@ import { TextInput } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { errorText } from "../shared/redact.ts";
-import { overviewRpc, startRpc, taskOptionsRpc, type Overview, type TaskOptions } from "../shared/rpc.ts";
+import { overviewRpc, queueAddRpc, startRpc, taskOptionsRpc, type Overview, type TaskOptions } from "../shared/rpc.ts";
 import { finishedOverview, hostOrder, newRequestId } from "./format.ts";
 import { Picker } from "./Picker.tsx";
 
@@ -32,6 +32,7 @@ export function NewTask({ theme, onStarted }: Props) {
   const readOptions = useRpc(taskOptionsRpc);
   const readOverview = useRpc(overviewRpc);
   const start = useRpc(startRpc);
+  const enqueue = useRpc(queueAddRpc);
 
   const [options, setOptions] = useState<TaskOptions | null>(null);
   const [trouble, setTrouble] = useState("");
@@ -102,7 +103,7 @@ export function NewTask({ theme, onStarted }: Props) {
 
   const ready = !sending && !!projectId && !!provider && !!model && prompt.trim() !== "";
 
-  async function press() {
+  async function press(later: boolean) {
     if (!ready || pressed.current) return;
     pressed.current = true;
     setSending(true);
@@ -116,14 +117,22 @@ export function NewTask({ theme, onStarted }: Props) {
       ...(modeId ? { modeId } : {}),
       ...(pin ? { pin } : {}),
     };
-    const asked = JSON.stringify(task);
+    const asked = JSON.stringify([later, task]);
     if (unsettled.current.task !== asked) unsettled.current = { task: asked, requestId: newRequestId() };
     try {
-      await start({ requestId: unsettled.current.requestId, ...task });
-      onStarted();
+      const { requestId } = unsettled.current;
+      if (later) {
+        const label = options?.projects.find((one) => one.id === projectId)?.label ?? "";
+        const answer = await enqueue({ requestId, task: { ...task, label } });
+        if (answer.ok) onStarted();
+        else setTrouble(`Not added to the queue: ${answer.error}`);
+      } else {
+        await start({ requestId, ...task });
+        onStarted();
+      }
     } catch (error) {
       setTrouble(
-        `The start request failed: ${errorText(error)}\nIt may still have arrived: look for it under Starts and in the list of agents before pressing Start again. A second press does not start the same task twice, unless the plugin was restarted meanwhile.`,
+        `The request failed: ${errorText(error)}\nIt may still have arrived: look for it under Queue, under Starts and in the list of agents before pressing again. A second press does not start the same task twice, unless the plugin was restarted meanwhile.`,
       );
     }
     pressed.current = false;
@@ -244,17 +253,26 @@ export function NewTask({ theme, onStarted }: Props) {
               <Text style={row.usable ? muted : { ...text, color: colors.statusWarning }}>{row.detail}</Text>
             </View>
           ))}
-          <View style={{ flexDirection: "row", gap: 8 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
             <Pressable
               accessibilityRole="button"
               disabled={!ready}
-              onPress={() => void press()}
+              onPress={() => void press(false)}
               style={{ ...chip(false), backgroundColor: ready ? colors.accent : colors.surface2 }}
               testID="hb-task-start"
             >
               <Text style={{ ...text, color: ready ? colors.accentForeground : colors.foregroundMuted }}>
                 {sending ? "Sending..." : "Start"}
               </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              disabled={!ready}
+              onPress={() => void press(true)}
+              style={{ ...chip(false), opacity: ready ? 1 : 0.5 }}
+              testID="hb-task-queue"
+            >
+              <Text style={text}>Add to queue</Text>
             </Pressable>
             {overview ? (
               <Pressable accessibilityRole="button" onPress={() => setRound(round + 1)} style={chip(false)} testID="hb-task-again">
@@ -264,7 +282,8 @@ export function NewTask({ theme, onStarted }: Props) {
           </View>
           <Text style={muted}>
             The agent works in a new git worktree at the project's last commit, also on this host. Uncommitted changes are
-            not in it, and they keep the task off other hosts. The host is chosen again when you press Start.
+            not in it, and they keep the task off other hosts. The host is chosen again when you press Start. A queued
+            task starts by itself once a host has room, at the commit the project is at then.
           </Text>
         </>
       ) : null}

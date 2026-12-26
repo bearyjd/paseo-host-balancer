@@ -23,7 +23,7 @@ const OVERVIEW_WAIT_MS = 20_000;
 const OVERVIEW_KEEP_MS = 60_000;
 
 /** The first line of a task, short enough for a title. */
-function titleOf(prompt: string): string {
+export function titleOf(prompt: string): string {
   const line = prompt.trim().split(/\r?\n/)[0]!.trim();
   return line.length > 60 ? `${line.slice(0, 57).trimEnd()}...` : line;
 }
@@ -183,8 +183,14 @@ export interface StartInput extends Source, Wishes {
 }
 
 /** One press of the button. Never throws, and never falls back from the chosen host. */
-export async function startOnBestHost(deps: PanelDeps, input: StartInput, signal: AbortSignal): Promise<StartResult> {
-  const refused = (message: string): StartResult => ({ ok: false, message, agent: null });
+export async function startOnBestHost(
+  deps: PanelDeps,
+  input: StartInput,
+  signal: AbortSignal,
+  /** Asked once a host is chosen, right before anything is created. False stops the start. */
+  go: () => boolean = () => true,
+): Promise<StartResult> {
+  const refused = (message: string, state: StartResult["state"] = "failed"): StartResult => ({ ok: false, state, message, agent: null });
   let release = () => {};
   let ended = () => {};
   try {
@@ -197,7 +203,7 @@ export async function startOnBestHost(deps: PanelDeps, input: StartInput, signal
     const decision = await decideHost(deps, query, settings, signal);
     ({ release, ended } = decision);
     const { choice, safety, target } = decision;
-    if (!choice.chosen) return refused(choice.reason);
+    if (!choice.chosen) return refused(choice.reason, "no-host");
 
     const { host } = choice.chosen;
     const agent = {
@@ -207,17 +213,26 @@ export async function startOnBestHost(deps: PanelDeps, input: StartInput, signal
     };
     const title = titleOf(input.prompt);
     signal.throwIfAborted();
+    // Checked again before anything exists: work saved while the hosts were read stops a remote start.
+    if (!host.isLocal) {
+      // A remote host is only ever a target when the safety check passed.
+      if (!target || !safety.ok) throw new Error("the chosen host has no mapped path or pushed commit");
+      await recheckSafety(deps, cwd, safety.repo, signal);
+    }
+    const baseRef = host.isLocal && input.workspaceId === undefined ? await checkedOutBranch(deps, cwd, signal) : "";
+    signal.throwIfAborted();
+    if (!go()) {
+      release();
+      return refused("Nothing was started: the task was taken back.", "no-host");
+    }
     let placed: PlacementResult;
     if (host.isLocal && input.workspaceId === undefined) {
-      const baseRef = await checkedOutBranch(deps, cwd, signal);
       placed = await placeLocalWorktree(deps, { serverId: host.serverId, cwd, baseRef, title, agent }, signal);
     } else if (host.isLocal) {
       const local = { serverId: host.serverId, workspaceId: input.workspaceId!, cwd, agent };
       placed = await placeLocal(deps, local, signal);
     } else {
-      // A remote host is only ever a target when the safety check passed.
       if (!target || !safety.ok) throw new Error("the chosen host has no mapped path or pushed commit");
-      await recheckSafety(deps, cwd, safety.repo, signal);
       placed = await placeRemote(
         deps,
         { target, repo: safety.repo, fetchFirst: true, agent, ...(input.projectId === undefined ? {} : { title }) },
@@ -227,7 +242,9 @@ export async function startOnBestHost(deps: PanelDeps, input: StartInput, signal
     if (!placed.ok) {
       release();
       const why = [`Nothing was started. ${hostName(host)} was picked, and there is no fallback to another host.`];
-      return refused([...why, choice.reason, failureText(placed)].join("\n"));
+      // What could not be archived may be a running agent.
+      const state = placed.cleanup.failed.length > 0 ? "unknown" : "failed";
+      return refused([...why, choice.reason, failureText(placed)].join("\n"), state);
     }
     const own = "It works in a new git worktree there; archive that workspace when you are done.";
     const where = !host.isLocal
@@ -237,6 +254,7 @@ export async function startOnBestHost(deps: PanelDeps, input: StartInput, signal
         : "It works in this workspace's own checkout.";
     return {
       ok: true,
+      state: "started",
       message: [`Started an agent on ${hostName(host)}.`, choice.reason, where].join("\n"),
       agent: {
         serverId: placed.serverId,
@@ -292,6 +310,12 @@ export function createStartJobs(options: { deadlineMs?: number } = {}) {
       const job = jobs.get(requestId);
       if (!job) return { state: "unknown" };
       return job.result === null ? { state: "running" } : { state: "done", result: job.result };
+    },
+    /** Lists a start that was made elsewhere. */
+    note(input: StartInput, result: StartResult, at: number) {
+      jobs.delete(input.requestId);
+      jobs.set(input.requestId, { input, at, result });
+      forgetOldest();
     },
     /** Newest first. */
     list(clock: Deps["clock"]): StartEntry[] {

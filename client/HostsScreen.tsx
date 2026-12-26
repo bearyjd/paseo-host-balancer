@@ -1,6 +1,6 @@
 // The sidebar screen: every host side by side, and under them the agents of all of them. It asks the
-// plugin again while it is on show and stops when it is not. Only the New task form
-// starts anything.
+// plugin again while it is on show and stops when it is not. Only the New task form, the
+// queue and the actions of an agent do anything.
 import { useRpc, type PluginScreenProps, type PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { ScrollView, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
@@ -9,6 +9,7 @@ import { errorText } from "../shared/redact.ts";
 import { fleetRpc, type FleetHost } from "../shared/rpc.ts";
 import { AgentList } from "./AgentList.tsx";
 import { NewTask } from "./NewTask.tsx";
+import { QueueList } from "./QueueList.tsx";
 import { StartList } from "./StartList.tsx";
 import { activityLines, ago, hostTitle, loadLines, readingAge } from "./format.ts";
 import { usePolling } from "./poll.ts";
@@ -115,6 +116,7 @@ export function HostsScreen({ theme, layout, navigation }: PluginScreenProps) {
           <Text style={{ ...text, color: adding ? colors.foreground : colors.accentForeground }}>{adding ? "Close" : "New task"}</Text>
         </Pressable>
         {adding ? <NewTask theme={theme} onStarted={() => setAdding(false)} /> : null}
+        <QueueList root={root} theme={theme} />
         <StartList root={root} theme={theme} navigation={navigation} />
         {seen === null && !trouble ? <Text style={muted}>Reading the hosts...</Text> : null}
         {trouble ? (

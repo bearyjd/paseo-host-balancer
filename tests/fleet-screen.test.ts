@@ -451,6 +451,7 @@ const openScreen = (answer: () => Promise<rpc.Fleet>, compact = false) =>
   openComponent<rpc.Fleet>("HostsScreen", answer, { layout: { compact } }, {
     "./AgentList.tsx": { AgentList: "AgentList" },
     "./NewTask.tsx": { NewTask: "NewTask" },
+    "./QueueList.tsx": { QueueList: "QueueList" },
     "./StartList.tsx": { StartList: "StartList" },
   });
 

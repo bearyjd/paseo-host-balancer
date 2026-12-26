@@ -122,6 +122,17 @@ Unit tests only: a missing provider, all hosts full, a cancelled local start, an
 
 Checked on 2026-12-26 with the same two daemons, in the web app: an approval on the second host shown with its command and allowed (the command ran), a message to that agent and its reply, a running agent stopped, its work moved to the second host with an edited task, and an agent on the second host archived. Stopping was also done at phone width, with a half-typed message that stayed. Unit tests only: denying, a provider's own answers, and a request that changed or was settled meanwhile. Not checked: a second machine, the desktop and mobile apps, and agents other than Claude.
 
+## Queue
+
+Checked on 2026-12-26 with the same two daemons, in the web app and over the plugin's RPC, with a limit of one agent for each:
+
+| Case | Result |
+| --- | --- |
+| Two tasks added while both hosts were full | Both waited with the reason. When the agents finished, one started on each host by itself. |
+| The first daemon killed (`SIGKILL`) while a queued start was fetching on the second host, then started again | The task was shown as not known, and was not started again. No worktree was left. |
+
+Unit tests only: moving, pausing, removing a task while its host is being chosen, a failed start, and a file that cannot be read or written. Not checked: a second machine, the desktop and mobile apps, and a queue that waits for hours.
+
 ## 0.2.0 checks
 
 | Check | Result |
